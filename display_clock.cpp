@@ -42,10 +42,14 @@
  *    comment.  postDivider is fixed 0: the direct-register set exposes no
  *    post-divider field, so the VIDEO_PLL output equals the VCO.)
  *
- *   root (mux = VIDEO_PLL)        divide  frequency   SDK target (display_support.c)
- *   ROOT70 LCDIFv2 pixel            /25   25.98 MHz   ~25.98 MHz RPi 7" pixel   (*)
- *   ROOT71 MIPI_REF (D-PHY ref)     /27   24.06 MHz   24 MHz D-PHY reference    (**)
- *   ROOT72 MIPI_ESC                 /14   46.39 MHz   ~48 MHz escape clock      (**)
+ *   root (mux = VIDEO_PLL)        divide  frequency   intended target (see the notes below)
+ *   ROOT70 LCDIFv2 pixel            /25   25.98 MHz   ~25.98 MHz RPi 7" pixel (plan)   (*)
+ *   ROOT71 MIPI_REF (D-PHY ref)     /27   24.06 MHz   24 MHz D-PHY reference (SDK)     (**)
+ *   ROOT72 MIPI_ESC                 /14   46.39 MHz   ~48 MHz escape clock (SDK)       (**)
+ *
+ *   ("frequency" is what this driver actually produces; "intended target" is the
+ *    value it aims to approximate -- for the pixel clock that target is the plan's
+ *    mainline-Linux modeline (*), for the MIPI roots it is the SDK's own (**).)
  *
  *   (*)  BOARD_InitLcdifClock() targets ~28 MHz for the RPi 7" panel via
  *        PLL_528/19; the display bring-up plan targets the tighter mainline-
@@ -84,59 +88,59 @@ constexpr uint32_t PLL_STABLE_SPIN_CAP = 100000u;
 }  // namespace
 
 bool displayClockInit() {
-    // === VIDEO PLL bring-up (direct-register mode) =========================
-    // Mirrors fsl_clock.c CLOCK_InitVideoPll()'s observable register order,
-    // rendered through the direct DIV_SELECT/NUM/DENOM registers (see header).
+  // === VIDEO PLL bring-up (direct-register mode) =========================
+  // Mirrors fsl_clock.c CLOCK_InitVideoPll()'s observable register order,
+  // rendered through the direct DIV_SELECT/NUM/DENOM registers (see header).
 
-    // 1. Take direct control of the fractional-N divider (mirrors
-    //    CLOCK_GPC_SetVideoPllOutputFreq(), which sets CONTROL_MODE).
-    ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_CONTROL_MODE;
+  // 1. Take direct control of the fractional-N divider (mirrors
+  //    CLOCK_GPC_SetVideoPllOutputFreq(), which sets CONTROL_MODE).
+  ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_CONTROL_MODE;
 
-    // 2. Gate + disable the output while we reprogram it (the direct-mode
-    //    analog of CLOCK_InitVideoPll()'s pre-config bypass / power-down).
-    ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_GATE;
-    ANADIG_PLL_VIDEO_CTRL &= ~ANADIG_PLL_VIDEO_CTRL_ENABLE_CLK;
+  // 2. Gate + disable the output while we reprogram it (the direct-mode
+  //    analog of CLOCK_InitVideoPll()'s pre-config bypass / power-down).
+  ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_GATE;
+  ANADIG_PLL_VIDEO_CTRL &= ~ANADIG_PLL_VIDEO_CTRL_ENABLE_CLK;
 
-    // 3. Program the fractional-N divider.  Write order (denominator,
-    //    numerator, div-select) matches ANATOP_PllConfigure() in fsl_clock.c.
-    ANADIG_PLL_VIDEO_DENOMINATOR = VIDEO_PLL_DENOM   & ANADIG_PLL_VIDEO_DENOM_MASK;
-    ANADIG_PLL_VIDEO_NUMERATOR   = VIDEO_PLL_NUM     & ANADIG_PLL_VIDEO_NUM_MASK;
-    ANADIG_PLL_VIDEO_DIV_SELECT  = VIDEO_PLL_DIV_SEL & ANADIG_PLL_VIDEO_DIV_SELECT_MASK;
+  // 3. Program the fractional-N divider.  Write order (denominator,
+  //    numerator, div-select) matches ANATOP_PllConfigure() in fsl_clock.c.
+  ANADIG_PLL_VIDEO_DENOMINATOR = VIDEO_PLL_DENOM   & ANADIG_PLL_VIDEO_DENOM_MASK;
+  ANADIG_PLL_VIDEO_NUMERATOR   = VIDEO_PLL_NUM     & ANADIG_PLL_VIDEO_NUM_MASK;
+  ANADIG_PLL_VIDEO_DIV_SELECT  = VIDEO_PLL_DIV_SEL & ANADIG_PLL_VIDEO_DIV_SELECT_MASK;
 
-    // 4. Sw-enable the PLL clock (mirrors ANATOP_VideoPllSwEnClk(true)).
-    ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_ENABLE_CLK;
+  // 4. Sw-enable the PLL clock (mirrors ANATOP_VideoPllSwEnClk(true)).
+  ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_ENABLE_CLK;
 
-    // 5. Wait for lock -- BOUNDED (mirrors CLOCK_InitVideoPll()'s "wait for PLL
-    //    locked" do/while, but capped so a regression cannot hang QEMU).
-    uint32_t spins = 0;
-    while (!(ANADIG_PLL_VIDEO_CTRL & ANADIG_PLL_VIDEO_CTRL_STABLE) &&
-           ++spins < PLL_STABLE_SPIN_CAP) {
-        // spin until STABLE or the cap trips
-    }
-    const bool lock = (ANADIG_PLL_VIDEO_CTRL & ANADIG_PLL_VIDEO_CTRL_STABLE) != 0;
+  // 5. Wait for lock -- BOUNDED (mirrors CLOCK_InitVideoPll()'s "wait for PLL
+  //    locked" do/while, but capped so a regression cannot hang QEMU).
+  uint32_t spins = 0;
+  while (!(ANADIG_PLL_VIDEO_CTRL & ANADIG_PLL_VIDEO_CTRL_STABLE) &&
+         ++spins < PLL_STABLE_SPIN_CAP) {
+    // spin until STABLE or the cap trips
+  }
+  const bool lock = (ANADIG_PLL_VIDEO_CTRL & ANADIG_PLL_VIDEO_CTRL_STABLE) != 0;
 
-    // 6. Ungate the PLL output (mirrors ANATOP_VideoPllGate(false)).
-    ANADIG_PLL_VIDEO_CTRL &= ~ANADIG_PLL_VIDEO_CTRL_GATE;
+  // 6. Ungate the PLL output (mirrors ANATOP_VideoPllGate(false)).
+  ANADIG_PLL_VIDEO_CTRL &= ~ANADIG_PLL_VIDEO_CTRL_GATE;
 
-    // === CCM clock roots: LCDIFv2 pixel + MIPI D-PHY ref + MIPI escape ======
-    // All three muxed to VIDEO_PLL (mux = 7).  Read each back to confirm the
-    // CCM accepted the config -- these roots are the register file the LCDIFv2
-    // and MIPI-DSI drivers (Tasks 8/10) will rely on.
-    CCM_CLOCK_ROOT70_CONTROL = ROOT70_LCDIFV2_VAL;
-    CCM_CLOCK_ROOT71_CONTROL = ROOT71_MIPI_REF_VAL;
-    CCM_CLOCK_ROOT72_CONTROL = ROOT72_MIPI_ESC_VAL;
-    const bool roots_ok =
-        (CCM_CLOCK_ROOT70_CONTROL == ROOT70_LCDIFV2_VAL) &&
-        (CCM_CLOCK_ROOT71_CONTROL == ROOT71_MIPI_REF_VAL) &&
-        (CCM_CLOCK_ROOT72_CONTROL == ROOT72_MIPI_ESC_VAL);
+  // === CCM clock roots: LCDIFv2 pixel + MIPI D-PHY ref + MIPI escape ======
+  // All three muxed to VIDEO_PLL (mux = 7).  Read each back to confirm the
+  // CCM accepted the config -- these roots are the register file the LCDIFv2
+  // and MIPI-DSI drivers (Tasks 8/10) will rely on.
+  CCM_CLOCK_ROOT70_CONTROL = ROOT70_LCDIFV2_VAL;
+  CCM_CLOCK_ROOT71_CONTROL = ROOT71_MIPI_REF_VAL;
+  CCM_CLOCK_ROOT72_CONTROL = ROOT72_MIPI_ESC_VAL;
+  const bool roots_ok =
+      (CCM_CLOCK_ROOT70_CONTROL == ROOT70_LCDIFV2_VAL) &&
+      (CCM_CLOCK_ROOT71_CONTROL == ROOT71_MIPI_REF_VAL) &&
+      (CCM_CLOCK_ROOT72_CONTROL == ROOT72_MIPI_ESC_VAL);
 
-    // === Peripheral clock gates ============================================
-    // Ungate LCDIFv2 (LPCG130) + MIPI-DSI host (LPCG131).  DIRECT bit0 = ON,
-    // matching every other core driver (e.g. dac.c: CCM_LPCG57_DIRECT = 1).
-    CCM_LPCG130_DIRECT = 1u;
-    CCM_LPCG131_DIRECT = 1u;
+  // === Peripheral clock gates ============================================
+  // Ungate LCDIFv2 (LPCG130) + MIPI-DSI host (LPCG131).  DIRECT bit0 = ON,
+  // matching every other core driver (e.g. dac.c: CCM_LPCG57_DIRECT = 1).
+  CCM_LPCG130_DIRECT = 1u;
+  CCM_LPCG131_DIRECT = 1u;
 
-    return lock && roots_ok;
+  return lock && roots_ok;
 }
 
 #endif
