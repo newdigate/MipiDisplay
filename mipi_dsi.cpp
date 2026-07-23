@@ -53,29 +53,32 @@
  * D-PHY trim defaults that a blind write would destroy.
  *
  * === FREQUENCY PLAN =========================================================
- * Inputs, produced by Task 6 (display_clock.cpp).  VIDEO_PLL =
- * 24 MHz * (27 + 1/16) = 649,500,000 Hz feeds two of the three roots; the D-PHY
- * reference comes straight off the 24 MHz crystal oscillator:
- *   ROOT70 LCDIFv2 pixel   = 649,500,000 / 23 = 28,239,130 Hz  (DPI pixel clock)
+ * Every number below is DERIVED from display_clock.h, not restated here -- that
+ * header owns the PLL config and the three root dividers precisely so this file
+ * cannot drift from what the CCM is actually programmed to.  VIDEO_PLL =
+ * 24 MHz * (27 + 15/16) = 670,500,000 Hz feeds two of the three roots; the
+ * D-PHY reference comes straight off the 24 MHz crystal oscillator:
+ *   ROOT70 LCDIFv2 pixel   = 670,500,000 / 24 = 27,937,500 Hz  (DPI pixel clock)
  *   ROOT71 MIPI_REF        = OSC_24M          = 24,000,000 Hz  (D-PHY REF_CLK)
- *   ROOT72 MIPI_ESC        = 649,500,000 / 14 = 46,392,857 Hz  (escape root)
+ *   ROOT72 MIPI_ESC        = 670,500,000 / 14 = 47,892,857 Hz  (escape root)
  * plus the MIPI-DSI clock GROUP divider programmed below:
- *   TxClkEsc               = 46,392,857 / 3  = 15,464,285 Hz
+ *   TxClkEsc               = 47,892,857 / 3  = 15,964,285 Hz
+ *                                              (SDK nominal 16 MHz, band 12-20)
  *
  * D-PHY HS bit clock, sized by BOARD_SetMipiDsiConfig()'s rule
  * (display_support.c): "(Pixel clock * bit per output pixel) / number of MIPI
  * data lane", then multiplied by 9/8 for margin
  * (DEMO_MIPI_DPHY_BIT_CLK_ENLARGE):
- *   28,239,130 * (24 / 1)          = 677,739,120 Hz
- *   (677,739,120 / 8) * 9          = 762,456,510 Hz   <- DESIRED bit clock
+ *   27,937,500 * (24 / 1)          = 670,500,000 Hz
+ *   (670,500,000 / 8) * 9          = 754,312,500 Hz   <- DESIRED bit clock
  * DSI_DphyGetPllDivider() (transcribed below) then picks the closest achievable
  * PLL setting from REF_CLK = 24,000,000 Hz, giving
- *   CN = 1, CM = 32, output divider CO = 1  ->  ACTUAL bit clock 768,000,000 Hz
- *   (i.e. 24,000,000 * 32 / (1 * 1); register encodings CN = 0x1F, CM = 0xC0,
+ *   CN = 1, CM = 31, output divider CO = 1  ->  ACTUAL bit clock 744,000,000 Hz
+ *   (i.e. 24,000,000 * 31 / (1 * 1); register encodings CN = 0x1F, CM = 0xFF,
  *    and CO = 0 because the CO register holds the divider's log2 shift, 0..3
  *    for dividers 1/2/4/8)
  * which satisfies the RM 49.3.5.2 limits: REF_CLK/CN = 24.00 MHz is inside the
- * required 24-30 MHz input-divider band, and the VCO (= 768.0 MHz, CO shift 0)
+ * required 24-30 MHz input-divider band, and the VCO (= 744.0 MHz, CO shift 0)
  * is inside the required 640-1500 MHz band.  Both the desired and the actual
  * bit clock are computed at RUNTIME by the transcribed divider search, so this
  * stays correct if the pixel or reference clock changes.
@@ -84,9 +87,9 @@
  * DSI_SetDpiConfig() converts each horizontal blanking period from DPI pixel
  * clocks into DSI bytes and then subtracts that period's DSI packet overhead:
  *     coff = numLanes * hsBitClk / (dpiPixelClk * 8)     [bytes per pixel-clock]
- *     HFP  = hfp * coff - 12   (RGB CRC + HFP header + HFP CRC)
- *     HBP  = hbp * coff - 10   (HSE + HBP header + HBP CRC + RGB packet header)
- *     HSA  = hsw * coff - 10   (HSS + HSA header + HSA CRC)
+ *     HFP  = trunc(hfp * coff) - 12  (RGB CRC + HFP header + HFP CRC)
+ *     HBP  = trunc(hbp * coff) - 10  (HSE + HBP header + HBP CRC + RGB pkt hdr)
+ *     HSA  = trunc(hsw * coff) - 10  (HSS + HSA header + HSA CRC)
  * That subtraction is why the mainline-Linux RPi-7" modeline (HFP 1, HSW 2,
  * HBP 46, htotal 849 -- what lcdifv2.cpp used through Task 10) is not merely
  * inconvenient here but arithmetically IMPOSSIBLE: a 1-pixel front porch cannot
@@ -95,29 +98,33 @@
  * ceiling).  The mainline numbers are what the Raspberry Pi's own VC4 DSI host
  * emits; they are not representable on this DSI host.
  *
- * So the whole pipeline -- lcdifv2.cpp's modeline, display_clock.cpp's ROOT70
- * pixel clock and the DPI blanking here -- is aligned on NXP's own, validated,
- * longer-blanking RPi-7" modeline (display_support.c, DEMO_PANEL_RASPI_7INCH):
- * DEMO_HSW 20 / DEMO_HFP 70 / DEMO_HBP 23 (htotal 913) with the vertical
- * numbers DEMO_VSW 2 / DEMO_VFP 7 / DEMO_VBP 21 (vtotal 510) that mainline and
- * NXP already agreed on.  With coff = 1 * 768,000,000 / (28,239,130 * 8) =
- * 3.3995 bytes per pixel clock that gives:
- *     HFP: 70 px -> 237.97 B - 12 = 225   (register 225)
- *     HBP: 23 px ->  78.18 B - 10 =  68   (register  68)
- *     HSA: 20 px ->  67.99 B - 10 =  57   (register  57)
+ * So the whole pipeline -- the LCDIFv2 modeline, display_clock.h's ROOT70 pixel
+ * clock and the DPI blanking here -- is aligned on NXP's own, validated,
+ * longer-blanking RPi-7" modeline, which now lives in exactly one place
+ * (display_timing.h): PANEL_HSW 20 / PANEL_HFP 70 / PANEL_HBP 23 (htotal 913)
+ * with the vertical numbers PANEL_VSW 2 / PANEL_VFP 7 / PANEL_VBP 21
+ * (vtotal 510) that mainline and NXP already agreed on.  With
+ * coff = 1 * 744,000,000 / (27,937,500 * 8) = 3.3289 bytes per pixel clock, and
+ * the truncation to whole bytes shown explicitly:
+ *     HFP: 70 px -> 233.02 B -> trunc 233 -> 233 - 12 = 221
+ *     HBP: 23 px ->  76.56 B -> trunc  76 ->  76 - 10 =  66
+ *     HSA: 20 px ->  66.57 B -> trunc  66 ->  66 - 10 =  56
  * all comfortably positive.  The underflow check below stays: it turns a future
  * modeline/clock regression into DSI_FAIL rather than a garbage register.
  *
  * === HW-TO-CONFIRM AT TASK 14 (ranked: most likely to bite first) ===========
- * 1. The 60.65 Hz refresh the ROOT70 divider lands on (28,239,130 / (913*510)).
- *    display_clock.cpp explains why exactly 60.00 Hz is not reachable from
- *    VIDEO_PLL without retuning the PLL itself.  If the panel/TC358762 objects,
- *    that retune -- not a modeline change -- is the fix.
+ * 1. The 59.99936 Hz refresh this clock plan lands on
+ *    (27,937,500 / (913*510)) -- 4 ppm low.  display_clock.h shows how the PLL
+ *    fraction and the ROOT70 divider were chosen together to get there.  If the
+ *    panel/TC358762 objects to anything about the timing, the pixel clock and
+ *    the modeline are now single-sourced, so there is exactly one place each to
+ *    change.
  * 2. The D-PHY HS timing values below are the SDK's spec-derived defaults for
  *    the DESIRED bit clock; the SDK derives them before the PLL search and
  *    never re-derives them against the ACTUAL PLL output (DSI_GetDphyDefaultConfig
  *    is called with the desired value, DSI_InitDphy returns the actual).  That
- *    0.73% difference is transcribed faithfully, not corrected.
+ *    1.4% difference (desired 754.3 MHz vs actual 744.0 MHz) is transcribed
+ *    faithfully, not corrected.
  * 3. Whether the RPi panel/TC358762 wants VSYNC/HSYNC active LOW (the SDK's
  *    choice, transcribed) is unproven here.  lcdifv2.cpp now matches this
  *    file's kDSI_Dpi{V,H}syncActiveLow with LCDIFV2_CTRL_INV_VS|INV_HS, so the
@@ -131,6 +138,8 @@
  * =============================================================================
  */
 #include "mipi_dsi.h"
+#include "display_timing.h"   // the ONE modeline (shared with lcdifv2.cpp)
+#include "display_clock.h"    // the ONE clock plan (shared with display_clock.cpp)
 #if defined(__IMXRT1176__)
 
 // CCM->CLOCK_GROUP[kCLOCK_Group_MipiDsi].CONTROL.  Not in the core's
@@ -146,21 +155,19 @@
 
 namespace {
 
-// === Panel + link constants =================================================
-constexpr uint32_t PANEL_WIDTH  = 800u;
-constexpr uint32_t PANEL_HEIGHT = 480u;
+// === Panel geometry + DPI blanking ==========================================
+// NOT declared here.  PANEL_WIDTH / PANEL_HEIGHT and the modeline
+// PANEL_H{FP,SW,BP} / PANEL_V{FP,VSW,BP} come from display_timing.h -- the same
+// header lcdifv2.cpp programs into DISP_SIZE / HSYN_PARA / VSYN_PARA.  This
+// file feeds the horizontal three through the pixel-clocks -> DSI-bytes
+// conversion below and the vertical ones straight into DPI VFP/VBP/VACTIVE, so
+// the two blocks are describing the same frame by construction.  (PANEL_VSW is
+// not a DPI register; the DSI derives the V sync pulse itself.)
 
 // One data lane is enough for 800x480x24bpp at 60 Hz and is what
 // display_support.c uses for DEMO_PANEL_RASPI_7INCH (DEMO_MIPI_DSI_LANE_NUM 1;
 // the other panels there use 2).  CFG_NUM_LANES holds lanes-1 (DSI_Init()).
 constexpr uint32_t DSI_LANES = 1u;
-
-// DPI blanking, in DPI pixel clocks -- display_support.c's DEMO_HSW/HFP/HBP and
-// DEMO_VSW/VFP/VBP for DEMO_PANEL_RASPI_7INCH.  IDENTICAL to the modeline
-// lcdifv2.cpp programs into HSYN_PARA/VSYN_PARA; see the "DPI H-TIMING" block
-// in the file header.
-constexpr uint32_t DPI_HSW = 20u, DPI_HFP = 70u, DPI_HBP = 23u;
-constexpr uint32_t DPI_VFP = 7u,  DPI_VBP = 21u;   // DEMO_VSW (2) is not a DPI register
 
 // Blanking-packet overheads in DSI bytes -- fsl_mipi_dsi.c
 // DSI_HSA_OVERHEAD_BYTE / DSI_HFP_OVERHEAD_BYTE / DSI_HBP_OVERHEAD_BYTE.
@@ -169,13 +176,20 @@ constexpr uint32_t DSI_HFP_OVERHEAD_BYTE = 12u;
 constexpr uint32_t DSI_HBP_OVERHEAD_BYTE = 10u;
 
 // === Clock plan (see the file header for the arithmetic) =====================
-// These MUST track display_clock.cpp's ROOT70/71/72 dividers -- they are the
-// same three roots, restated here because the DPI byte-count and D-PHY PLL
-// arithmetic below needs them as numbers.
-constexpr uint32_t DSI_DPI_PIXEL_CLK_HZ = 28239130u;  // ROOT70, VIDEO_PLL/23
-constexpr uint32_t DSI_DPHY_REF_CLK_HZ  = 24000000u;  // ROOT71, OSC_24M (mux 1, div 1)
-constexpr uint32_t DSI_ESC_ROOT_CLK_HZ  = 46392857u;  // ROOT72, VIDEO_PLL/14
-constexpr uint32_t DSI_TX_ESC_CLK_HZ    = DSI_ESC_ROOT_CLK_HZ / 3u;  // clock group div0+1 = 3
+// DERIVED, not restated: display_clock.h owns the PLL config and the three root
+// dividers, and exports the frequencies they produce.  These aliases exist only
+// to keep the SDK-shaped names the arithmetic below reads with; a divider edit
+// in display_clock.h propagates here automatically.
+constexpr uint32_t DSI_DPI_PIXEL_CLK_HZ = DISPLAY_PIXEL_CLK_HZ;     // ROOT70, VIDEO_PLL/24
+constexpr uint32_t DSI_DPHY_REF_CLK_HZ  = DISPLAY_DPHY_REF_CLK_HZ;  // ROOT71, OSC_24M (mux 1, div 1)
+constexpr uint32_t DSI_ESC_ROOT_CLK_HZ  = DISPLAY_ESC_ROOT_CLK_HZ;  // ROOT72, VIDEO_PLL/14
+constexpr uint32_t DSI_TX_ESC_CLK_HZ    = DSI_ESC_ROOT_CLK_HZ / 3u; // clock group div0+1 = 3
+
+// TxClkEsc must land in the 12-20 MHz band BOARD_InitMipiDsiClock()'s comment
+// quotes ("RxClkEsc max 60MHz, TxClkEsc 12 to 20MHz").  Nothing in QEMU checks
+// it -- the clock-group register is plain RW -- so check it at compile time.
+static_assert(DSI_TX_ESC_CLK_HZ >= 12000000u && DSI_TX_ESC_CLK_HZ <= 20000000u,
+              "TxClkEsc (MIPI_ESC root / 3) must stay inside the 12-20 MHz band");
 
 // === D-PHY PLL limits -- fsl_mipi_dsi.c + fsl_soc_mipi_dsi.h (MIMXRT1176) ====
 // Confirmed by RM 49.3.5.2: PLL out = REF_CLK * CM / (CN * CO); the input
@@ -547,7 +561,7 @@ bool mipiDsiBegin() {
   // Desired HS bit clock -- BOARD_SetMipiDsiConfig():
   //   mipiDsiDphyBitClkFreq_Hz = dpiClk * (24 / numLanes);
   //   mipiDsiDphyBitClkFreq_Hz = (mipiDsiDphyBitClkFreq_Hz / 8) * 9;
-  // 28,239,130 * 24 = 677,739,120; * 9/8 = 762,456,510 Hz.
+  // 27,937,500 * 24 = 670,500,000; * 9/8 = 754,312,500 Hz.
   // (desired_bit_clk_hz / actual_bit_clk_hz keep the SDK's own variable names,
   // re-spelled in this file's snake_case -- see mipiDsiDphyBitClkFreq_Hz in
   // BOARD_SetMipiDsiConfig() and DSI_InitDphy()'s return value.)
@@ -633,9 +647,9 @@ bool mipiDsiBegin() {
   // An early `return false` here (or at the divider search above) leaves the
   // BYTE/DPI domains still asserted -- i.e. the DSI stays inert rather than
   // half-configured and streaming.  That is the safe direction to fail in.
-  if (!dpiBlankingBytes(DPI_HFP, DSI_HFP_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hfp) ||
-      !dpiBlankingBytes(DPI_HBP, DSI_HBP_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hbp) ||
-      !dpiBlankingBytes(DPI_HSW, DSI_HSA_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hsa)) {
+  if (!dpiBlankingBytes(PANEL_HFP, DSI_HFP_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hfp) ||
+      !dpiBlankingBytes(PANEL_HBP, DSI_HBP_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hbp) ||
+      !dpiBlankingBytes(PANEL_HSW, DSI_HSA_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hsa)) {
     return false;   // blanking too short to carry its packet overhead
   }
 
@@ -653,8 +667,8 @@ bool mipiDsiBegin() {
   DSI_DPI_HBP                    = dpi_hbp;
   DSI_DPI_HSA                    = dpi_hsa;
   DSI_DPI_PIXEL_FIFO_SEND_LEVEL  = dpi_payload_size;
-  DSI_DPI_VBP                    = DPI_VBP;
-  DSI_DPI_VFP                    = DPI_VFP;
+  DSI_DPI_VBP                    = PANEL_VBP;
+  DSI_DPI_VFP                    = PANEL_VFP;
   DSI_DPI_VACTIVE                = dpi_vactive;
 
   // ==========================================================================

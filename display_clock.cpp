@@ -32,45 +32,47 @@
  * PFDs -- see the rt1176-sdram-semc notes).  If direct mode does not lock on the
  * board, Task 14 is where the AI-protocol registers get added to the core.
  *
- * === FREQUENCY PLAN (all three roots sourced from VIDEO_PLL, mux = 7) =======
+ * === FREQUENCY PLAN =========================================================
+ * The numbers themselves live in display_clock.h (DISPLAY_VIDEO_PLL_* and the
+ * three DISPLAY_ROOT7n_*_DIV constants), because mipi_dsi.cpp needs them too
+ * and a second copy would be free to drift.  This block explains them.
+ *
  * VIDEO_PLL, per the fsl_clock.c CLOCK_CalcAvPllFreq() formula (comment lines
  * ~917-925):
  *     Fvco = 24MHz * (loopDivider + numerator/denominator) / 2^postDivider
- *   loopDivider = 27, numerator = denominator/16, denominator = 0x0FFFFFFF,
- *   postDivider = 0  ->  24MHz * (27 + 1/16) = 649.5 MHz.
- *   (loopDivider range is 27..54; 27 is the SDK's own worked example in that
- *    comment.  postDivider is fixed 0: the direct-register set exposes no
- *    post-divider field, so the VIDEO_PLL output equals the VCO.)
+ *   loopDivider = 27, numerator = denominator * 15/16, denominator = 0x0FFFFFFF,
+ *   postDivider = 0  ->  24MHz * (27 + 15/16) = 24MHz * 27.9375 = 670.5 MHz.
+ *   (loopDivider range is 27..54.  postDivider is fixed 0: the direct-register
+ *    set exposes no post-divider field, so the VIDEO_PLL output equals the VCO.)
  *
  *   root                          source      divide  frequency    intended target
- *   ROOT70 LCDIFv2 pixel          VIDEO_PLL     /23   28.239 MHz   ~28 MHz RPi 7" pixel   (*)
+ *   ROOT70 LCDIFv2 pixel          VIDEO_PLL     /24   27.9375 MHz  60.0 Hz on this panel (*)
  *   ROOT71 MIPI_REF (D-PHY ref)   OSC_24M       / 1   24.000 MHz   24 MHz D-PHY ref (SDK) (**)
- *   ROOT72 MIPI_ESC               VIDEO_PLL     /14   46.393 MHz   ~48 MHz escape (SDK)   (***)
+ *   ROOT72 MIPI_ESC               VIDEO_PLL     /14   47.893 MHz   48 MHz escape (SDK)   (***)
  *
  *   ("frequency" is what this driver actually produces; "intended target" is the
  *    value it aims to approximate.)
  *
- *   (*)   ROOT70 feeds the LCDIFv2 pixel clock AND (as DSI_DPI_PIXEL_CLK_HZ) the
+ *   (*)   ROOT70 feeds the LCDIFv2 pixel clock AND (via DISPLAY_PIXEL_CLK_HZ) the
  *         DSI host's DPI byte-count arithmetic, so it is sized from the modeline
- *         lcdifv2.cpp programs -- NXP's validated RPi-7" one, htotal 913 x
- *         vtotal 510 (display_support.c DEMO_HSW/HFP/HBP + DEMO_VSW/VFP/VBP for
- *         DEMO_PANEL_RASPI_7INCH).  BOARD_InitLcdifClock() reaches ~28 MHz for
- *         that panel as PLL_528 / 19 = 27.789 MHz; staying on VIDEO_PLL (so this
- *         file keeps a single PLL source) the nearest integer divider is
- *             649,500,000 / 23 = 28,239,130 Hz
- *         giving 28,239,130 / (913 * 510) = 28,239,130 / 465,630 = 60.65 Hz.
- *         60.65 Hz rather than exactly 60 Hz is deliberate: 60.0 Hz would need
- *         913 * 510 * 60 = 27,937,800 Hz, which is not VIDEO_PLL / N for any
- *         integer N (27,937,800 * 23 = 642.6 MHz would need loopDivider 26.77,
- *         below the PLL's 27 floor), i.e. it would mean retuning VIDEO_PLL and
- *         dragging ROOT72/TxClkEsc along with it.  A ~1% refresh offset is well
- *         inside what this panel's TC358762 bridge tolerates -- but it is
- *         HW-to-confirm at Task 14, and if the panel objects the fix is to
- *         retune VIDEO_PLL for an exact 27.9378 MHz rather than to touch ROOT70.
- *         (Through Task 10 this root was /25 = 25.98 MHz, sized from the
- *         mainline-Linux modeline; that modeline is arithmetically impossible
- *         through this SoC's DSI host -- see the "DPI H-TIMING" block in
- *         mipi_dsi.cpp -- so the whole pipeline moved to NXP's.)
+ *         in display_timing.h -- NXP's validated RPi-7" one, PANEL_HTOTAL 913 x
+ *         PANEL_VTOTAL 510 = 465,630 pixel clocks per frame.  60 Hz therefore
+ *         wants 465,630 * 60 = 27,937,800 Hz.  The PLL fraction and the ROOT70
+ *         divider were chosen TOGETHER to sit on that:
+ *             24 MHz * (27 + 15/16) = 670,500,000 Hz
+ *             670,500,000 / 24      =  27,937,500 Hz
+ *             27,937,500 / 465,630  =      59.99936 Hz
+ *         -- 300 Hz of pixel clock low, i.e. 4 ppm of refresh, ~11 ppm.  For
+ *         reference BOARD_InitLcdifClock() reaches ~28 MHz for this panel as
+ *         PLL_528 / 19 = 27.789 MHz, which is 0.5% off 60 Hz; this is 130x
+ *         closer.  Still HW-to-confirm at Task 14 -- the panel is the only
+ *         oracle for what it will actually sync to.
+ *         (History: Task 8 used /25 = 25.98 MHz from the mainline-Linux
+ *         modeline, which is arithmetically impossible through this SoC's DSI
+ *         host -- see the "DPI H-TIMING" block in mipi_dsi.cpp.  Task 10b first
+ *         moved to /23 = 28.24 MHz = 60.65 Hz while holding the PLL fixed; once
+ *         the PLL fraction is treated as free too, 60.0 Hz is reachable and
+ *         strictly better, which is what this is.)
  *   (**)  ROOT71 is the D-PHY PLL *reference*, and it is the one root that must
  *         NOT come from VIDEO_PLL: at VIDEO_PLL / 27 = 24,055,555 Hz it cleared
  *         the RM 49.3.5.2 input-divider floor (24 MHz with CN = 1) by only
@@ -80,30 +82,47 @@
  *         value is fsl_clock.h kCLOCK_MIPI_REF_ClockRoot_MuxOsc24MOut = 1U
  *         (CCM_CLOCK_ROOT_MUX_OSC_24M in imxrt1176.h).
  *   (***) BOARD_InitMipiDsiClock() sources the escape clock from PLL_528/11
- *         (48 MHz); this file keeps it on VIDEO_PLL (mux = 7), landing NEAR but
- *         not ON that target (46.4 vs 48 MHz).  The MIPI-DSI clock group then
- *         divides it by 3 for TxClkEsc = 15.46 MHz, inside the 12-20 MHz band
- *         the SDK quotes (mipi_dsi.cpp does that divide).  HW-to-confirm.
+ *         (48 MHz); this file keeps it on VIDEO_PLL (mux = 7).  The 670.5 MHz
+ *         PLL brings it to 47.893 MHz -- within 0.2% of the SDK's 48 MHz (the
+ *         649.5 MHz PLL gave 46.393, 3.4% off).  The MIPI-DSI clock group then
+ *         divides it by 3 for TxClkEsc = 15.964 MHz, against the SDK comment's
+ *         nominal 16 MHz and inside the 12-20 MHz band it quotes (mipi_dsi.cpp
+ *         does that divide).  HW-to-confirm.
  */
 #include "display_clock.h"
 #if defined(__IMXRT1176__)
 
 namespace {
-// VIDEO_PLL fractional-N (direct-register mode).  See the header block above
-// for the derivation:  Fvco = 24MHz * (27 + 1/16) = 649.5 MHz.
-constexpr uint32_t VIDEO_PLL_DENOM   = 0x0FFFFFFFu;            // 2^28 - 1 (SDK denominator)
-constexpr uint32_t VIDEO_PLL_NUM     = VIDEO_PLL_DENOM / 16u;  // +1/16 fractional part
-constexpr uint32_t VIDEO_PLL_DIV_SEL = 27u;                    // loopDivider (valid 27..54)
-
 // CCM clock-root CONTROL layout (matches qemu2 imxrt_ccm and the Task-5 probe):
 //   MUX [10:8], DIV [7:0];  output = source / (DIV_field + 1).
 constexpr uint32_t ROOT_MUX_SHIFT = 8u;
+constexpr uint32_t ROOT_DIV_MASK  = 0xFFu;
 constexpr uint32_t root_ctrl(uint32_t mux, uint32_t divide) {
-    return (mux << ROOT_MUX_SHIFT) | ((divide - 1u) & 0xFFu);
+    return (mux << ROOT_MUX_SHIFT) | ((divide - 1u) & ROOT_DIV_MASK);
 }
-constexpr uint32_t ROOT70_LCDIFV2_VAL  = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 23u); // 649.5/23 = 28.239 MHz
-constexpr uint32_t ROOT71_MIPI_REF_VAL = root_ctrl(CCM_CLOCK_ROOT_MUX_OSC_24M,    1u); // OSC_24M/1 = 24.000 MHz
-constexpr uint32_t ROOT72_MIPI_ESC_VAL = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 14u); // 649.5/14 = 46.393 MHz
+// Decode the divider back out of an encoded CONTROL word -- used only by the
+// static_asserts below, which check the round trip.
+constexpr uint32_t root_ctrl_divide(uint32_t ctrl) {
+    return (ctrl & ROOT_DIV_MASK) + 1u;
+}
+constexpr uint32_t ROOT70_LCDIFV2_VAL =
+    root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, DISPLAY_ROOT70_LCDIFV2_DIV);
+constexpr uint32_t ROOT71_MIPI_REF_VAL =
+    root_ctrl(CCM_CLOCK_ROOT_MUX_OSC_24M, DISPLAY_ROOT71_MIPI_REF_DIV);
+constexpr uint32_t ROOT72_MIPI_ESC_VAL =
+    root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, DISPLAY_ROOT72_MIPI_ESC_DIV);
+
+// The register words actually written must decode back to the dividers the
+// exported frequencies in display_clock.h were derived from.  Without this a
+// divider too large for the 8-bit DIV field would silently wrap and every
+// downstream frequency would be a lie -- and the QEMU CCM model, being a plain
+// register file, would happily read it back and pass the gate.
+static_assert(root_ctrl_divide(ROOT70_LCDIFV2_VAL) == DISPLAY_ROOT70_LCDIFV2_DIV,
+              "ROOT70 CONTROL word must encode DISPLAY_ROOT70_LCDIFV2_DIV");
+static_assert(root_ctrl_divide(ROOT71_MIPI_REF_VAL) == DISPLAY_ROOT71_MIPI_REF_DIV,
+              "ROOT71 CONTROL word must encode DISPLAY_ROOT71_MIPI_REF_DIV");
+static_assert(root_ctrl_divide(ROOT72_MIPI_ESC_VAL) == DISPLAY_ROOT72_MIPI_ESC_DIV,
+              "ROOT72 CONTROL word must encode DISPLAY_ROOT72_MIPI_ESC_DIV");
 
 // Bounded STABLE poll: a hard spin cap so a future model/silicon regression
 // fails PLL_OK instead of hanging QEMU forever.  The QEMU ANADIG model reports
@@ -127,9 +146,9 @@ bool displayClockInit() {
 
   // 3. Program the fractional-N divider.  Write order (denominator,
   //    numerator, div-select) matches ANATOP_PllConfigure() in fsl_clock.c.
-  ANADIG_PLL_VIDEO_DENOMINATOR = VIDEO_PLL_DENOM   & ANADIG_PLL_VIDEO_DENOM_MASK;
-  ANADIG_PLL_VIDEO_NUMERATOR   = VIDEO_PLL_NUM     & ANADIG_PLL_VIDEO_NUM_MASK;
-  ANADIG_PLL_VIDEO_DIV_SELECT  = VIDEO_PLL_DIV_SEL & ANADIG_PLL_VIDEO_DIV_SELECT_MASK;
+  ANADIG_PLL_VIDEO_DENOMINATOR = DISPLAY_VIDEO_PLL_DENOM   & ANADIG_PLL_VIDEO_DENOM_MASK;
+  ANADIG_PLL_VIDEO_NUMERATOR   = DISPLAY_VIDEO_PLL_NUM     & ANADIG_PLL_VIDEO_NUM_MASK;
+  ANADIG_PLL_VIDEO_DIV_SELECT  = DISPLAY_VIDEO_PLL_DIV_SEL & ANADIG_PLL_VIDEO_DIV_SELECT_MASK;
 
   // 4. Sw-enable the PLL clock (mirrors ANATOP_VideoPllSwEnClk(true)).
   ANADIG_PLL_VIDEO_CTRL |= ANADIG_PLL_VIDEO_CTRL_ENABLE_CLK;

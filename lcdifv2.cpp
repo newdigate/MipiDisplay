@@ -27,17 +27,16 @@
  * SW_RESET zeroes.
  *
  * === PANEL TIMING (RPi 7" v1.1) =============================================
- * NXP's validated RPi-7" modeline, transcribed from mcuxsdk-examples
- * _boards/evkbmimxrt1170/display_support.c (DEMO_PANEL_RASPI_7INCH):
- *   DEMO_HSW 20 / DEMO_HFP 70 / DEMO_HBP 23
- *   DEMO_VSW  2 / DEMO_VFP  7 / DEMO_VBP 21
+ * The modeline is NOT spelled out here: it lives in display_timing.h, the one
+ * place mipi_dsi.cpp also reads it from, so the LCDIFv2 registers and the DSI
+ * DPI blanking cannot drift apart.  It is NXP's validated RPi-7" modeline
+ * (display_support.c, DEMO_PANEL_RASPI_7INCH): HSW 20 / HFP 70 / HBP 23,
+ * VSW 2 / VFP 7 / VBP 21, i.e. PANEL_HTOTAL 913 x PANEL_VTOTAL 510.
  * LCDIFv2's HSYN_PARA/VSYN_PARA encode front-porch/pulse-width/back-porch
  * (FP/PW/BP) directly (see LCDIFV2_SetDisplayConfig() in fsl_lcdifv2.c), so
- * those six numbers go in as-is:
- *   htotal = 800 + 70 + 20 + 23 = 913
- *   vtotal = 480 +  7 +  2 + 21 = 510
- * At the ROOT70 pixel clock display_clock.cpp produces (VIDEO_PLL 649.5 MHz /
- * 23 = 28,239,130 Hz) that is 28,239,130 / (913 * 510) = 60.65 Hz.
+ * those six numbers go in as-is.  At the ROOT70 pixel clock display_clock.h
+ * defines (VIDEO_PLL 670.5 MHz / 24 = 27,937,500 Hz) that modeline refreshes at
+ * 27,937,500 / (913 * 510) = 59.99936 Hz.
  *
  * WHY NOT the mainline-Linux modeline (HFP 1 / HSW 2 / HBP 46, htotal 849)
  * this file used through Task 10: it is arithmetically UNUSABLE through this
@@ -69,25 +68,20 @@
  * HW-to-confirm at Task 14: the Task-7 QEMU LCDIFv2 model
  * (qemu2/hw/display/imxrt_lcdifv2.c) is a plain RW register file + SDRAM
  * scanout -- it does not check DISP_SIZE/HSYN_PARA/VSYN_PARA/CTRL against any
- * real timing, so the modeline, the 60.65 Hz refresh and the polarity above
+ * real timing, so the modeline, the 59.999 Hz refresh and the polarity above
  * are all unverified until they reach the real TC358762/panel.
  * =============================================================================
  */
 #include "lcdifv2.h"
+#include "display_timing.h"
 #if defined(__IMXRT1176__)
 
 namespace {
-constexpr uint32_t PANEL_WIDTH  = 800u;
-constexpr uint32_t PANEL_HEIGHT = 480u;
+// Panel geometry and the modeline come from display_timing.h -- PANEL_WIDTH /
+// PANEL_HEIGHT / PANEL_H{FP,SW,BP} / PANEL_V{FP,SW,BP}.  Only the things that
+// are genuinely LCDIFv2's own are declared here.
 constexpr uint32_t PITCH_BYTES  = PANEL_WIDTH * 2u;                    // RGB565, tightly packed = 1600
 constexpr size_t   FB_BYTES     = (size_t)PANEL_WIDTH * PANEL_HEIGHT * 2u; // 768,000
-
-// Panel timing (RPi 7" v1.1) -- NXP's validated RPi-7" modeline
-// (display_support.c DEMO_HFP/HSW/HBP + DEMO_VFP/VSW/VBP for
-// DEMO_PANEL_RASPI_7INCH).  See the file header for why the mainline-Linux
-// modeline this file used through Task 10 is unusable through the DSI host.
-constexpr uint32_t HFP = 70u, HSW = 20u, HBP = 23u;  // htotal 800+70+20+23 = 913
-constexpr uint32_t VFP = 7u,  VSW = 2u,  VBP = 21u;  // vtotal 480+ 7+ 2+21 = 510
 
 // Line order RGB (kLCDIFV2_LineOrderRGB in the SDK enum) = field value 0.
 constexpr uint32_t LINE_ORDER_RGB = 0u;
@@ -131,13 +125,13 @@ bool lcdifv2Begin(uint16_t **fb) {
   const uint32_t disp_size = LCDIFV2_DISP_SIZE_DELTA_X(PANEL_WIDTH) |
                              LCDIFV2_DISP_SIZE_DELTA_Y(PANEL_HEIGHT);
   LCDIFV2_DISP_SIZE = disp_size;
-  const uint32_t hsyn_para = LCDIFV2_HSYN_PARA_FP_H(HFP) |
-                             LCDIFV2_HSYN_PARA_PW_H(HSW) |
-                             LCDIFV2_HSYN_PARA_BP_H(HBP);
+  const uint32_t hsyn_para = LCDIFV2_HSYN_PARA_FP_H(PANEL_HFP) |
+                             LCDIFV2_HSYN_PARA_PW_H(PANEL_HSW) |
+                             LCDIFV2_HSYN_PARA_BP_H(PANEL_HBP);
   LCDIFV2_HSYN_PARA = hsyn_para;
-  const uint32_t vsyn_para = LCDIFV2_VSYN_PARA_FP_V(VFP) |
-                             LCDIFV2_VSYN_PARA_PW_V(VSW) |
-                             LCDIFV2_VSYN_PARA_BP_V(VBP);
+  const uint32_t vsyn_para = LCDIFV2_VSYN_PARA_FP_V(PANEL_VFP) |
+                             LCDIFV2_VSYN_PARA_PW_V(PANEL_VSW) |
+                             LCDIFV2_VSYN_PARA_BP_V(PANEL_VBP);
   LCDIFV2_VSYN_PARA = vsyn_para;
   // Line order only; background color and DISP_MODE stay at their POR
   // default (0) -- unused with one opaque full-screen layer. DISP_ON is set
