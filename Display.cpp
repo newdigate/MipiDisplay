@@ -3,8 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 #include "Display.h"
+#include "rpi_attiny.h"
 #if defined(__IMXRT1176__)
 DisplayClass Display;
-bool DisplayClass::begin() { return false; }         // stub — Task 12 fills this in
+bool DisplayClass::begin() {
+  _attiny_ok = attinyBegin();
+  if (!_attiny_ok) return false;
+  return false;          // overall: still false — later stages (Task 6+) not implemented yet
+}
 void DisplayClass::fillScreen(uint16_t) {}            // stub — Task 13
 #endif
