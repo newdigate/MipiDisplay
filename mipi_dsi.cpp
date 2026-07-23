@@ -16,11 +16,48 @@
  * APB IRQs are masked, exactly as DSI_Init() leaves them), no multi-lane
  * generality beyond the DSI_LANES constant.
  *
+ * === DISPLAY-INTERFACE PLUMBING (why mipiDsiBegin() is split into phases) ====
+ * The MIPI-DSI host does NOT come out of chip reset usable, and nothing in its
+ * own register file says so: it is held in reset by IOMUXC_GPR62[19:16] (four
+ * ACTIVE-LOW, non-self-clearing clock-domain soft resets, all 0 in GPR62's
+ * 0000_02DBh POR value -- RM 12.4.5.58 / 12.4.5.58.4), its DPI input is muxed
+ * from the eLCDIF rather than the LCDIFv2 (VIDEO_MUX VID_MUX_CTRL[MIPI_DSI_SEL]
+ * POR 0 -- RM 50.6.1.1 / 50.6.1.2), and its power domain is off and isolated
+ * (PGMC_BPC4 BPC_POWER_CTRL POR 0 -- RM 20.6.1.1 / 20.6.1.4).  The APB register
+ * file stays reachable through all of that, so a driver that only verifies its
+ * own writes can "succeed" against a completely dead block.
+ *
+ * This file therefore performs BOARD_InitDisplayInterface()'s sequence
+ * (display_support.c:501-537) around its own config, in NXP's order:
+ *   PHASE 1  ungate VIDEO_MUX (LPCG136), VID_MUX_CTRL.SET = MIPI_DSI_SEL,
+ *            PGMC_BPC4 power on + isolation off, then ASSERT all four GPR62
+ *            MIPI-DSI resets                            (steps 0/1/2 + "2.")
+ *   PHASE 2  MIPI-DSI clock GROUP divider (TxClkEsc)            (NXP step "3.")
+ *   PHASE 3  DEASSERT MIPI_DSI_{PCLK,ESC}_SOFT_RESET_N          (NXP step "4.")
+ *   PHASE 4  host core + D-PHY (PLL/timing/power-up/lock) + DPI (NXP step "5.")
+ *   PHASE 5  DEASSERT MIPI_DSI_{BYTE,DPI}_SOFT_RESET_N          (NXP step "6.")
+ * The two deassert points MUST straddle phase 4.  RM 49.6 "Initialization"
+ * gives the shape -- (1) "Assert all resets through the chip-specific registers
+ * provided for this purpose", (2) "Setup DSI related clocks", (3) "Setup MIPI
+ * DSI application by programming all DSI Host Controller and DSI DPHY required
+ * parameters", (4) "De-assert all REMAINING resets" -- and the word "remaining"
+ * is the point: some come out before step 3.  Which ones is chip-specific, and
+ * BOARD_InitDisplayInterface() is the chip-specific answer for this SoC: the
+ * APB and escape domains, because the block's register file and its D-PHY PLL
+ * live in them (RM 49.3.7 names reset_esc_n as the reset "to all logic in the
+ * clk_esc clock domain"), so nothing in phase 4 -- least of all the PLL lock --
+ * can work until they are released.  The byte and pixel(DPI) domains
+ * (reset_byte_n / reset_dpi_n) carry video data and come out last, once the
+ * link and video mode they will immediately start streaming with are in place.
+ * Every GPR62 access is a READ-MODIFY-WRITE: bits 13:0 of the POR value are
+ * D-PHY trim defaults that a blind write would destroy.
+ *
  * === FREQUENCY PLAN =========================================================
- * Inputs, all produced by Task 6 (display_clock.cpp) from VIDEO_PLL =
- * 24 MHz * (27 + 1/16) = 649,500,000 Hz:
- *   ROOT70 LCDIFv2 pixel   = 649,500,000 / 25 = 25,980,000 Hz  (DPI pixel clock)
- *   ROOT71 MIPI_REF        = 649,500,000 / 27 = 24,055,555 Hz  (D-PHY REF_CLK)
+ * Inputs, produced by Task 6 (display_clock.cpp).  VIDEO_PLL =
+ * 24 MHz * (27 + 1/16) = 649,500,000 Hz feeds two of the three roots; the D-PHY
+ * reference comes straight off the 24 MHz crystal oscillator:
+ *   ROOT70 LCDIFv2 pixel   = 649,500,000 / 23 = 28,239,130 Hz  (DPI pixel clock)
+ *   ROOT71 MIPI_REF        = OSC_24M          = 24,000,000 Hz  (D-PHY REF_CLK)
  *   ROOT72 MIPI_ESC        = 649,500,000 / 14 = 46,392,857 Hz  (escape root)
  * plus the MIPI-DSI clock GROUP divider programmed below:
  *   TxClkEsc               = 46,392,857 / 3  = 15,464,285 Hz
@@ -29,99 +66,68 @@
  * (display_support.c): "(Pixel clock * bit per output pixel) / number of MIPI
  * data lane", then multiplied by 9/8 for margin
  * (DEMO_MIPI_DPHY_BIT_CLK_ENLARGE):
- *   25,980,000 * (24 / 1)          = 623,520,000 Hz
- *   (623,520,000 / 8) * 9          = 701,460,000 Hz   <- DESIRED bit clock
+ *   28,239,130 * (24 / 1)          = 677,739,120 Hz
+ *   (677,739,120 / 8) * 9          = 762,456,510 Hz   <- DESIRED bit clock
  * DSI_DphyGetPllDivider() (transcribed below) then picks the closest achievable
- * PLL setting from REF_CLK = 24,055,555 Hz, giving
- *   CN = 1, CM = 29, output divider CO = 1  ->  ACTUAL bit clock 697,611,095 Hz
- *   (i.e. 24,055,555 * 29 / (1 * 1); register encodings CN = 0x1F, CM = 0xFD,
+ * PLL setting from REF_CLK = 24,000,000 Hz, giving
+ *   CN = 1, CM = 32, output divider CO = 1  ->  ACTUAL bit clock 768,000,000 Hz
+ *   (i.e. 24,000,000 * 32 / (1 * 1); register encodings CN = 0x1F, CM = 0xC0,
  *    and CO = 0 because the CO register holds the divider's log2 shift, 0..3
  *    for dividers 1/2/4/8)
- * which satisfies the RM 49.3.5.2 limits: REF_CLK/CN = 24.06 MHz is inside the
- * required 24-30 MHz input-divider band, and the VCO (= 697.6 MHz, CO shift 0)
+ * which satisfies the RM 49.3.5.2 limits: REF_CLK/CN = 24.00 MHz is inside the
+ * required 24-30 MHz input-divider band, and the VCO (= 768.0 MHz, CO shift 0)
  * is inside the required 640-1500 MHz band.  Both the desired and the actual
  * bit clock are computed at RUNTIME by the transcribed divider search, so this
- * stays correct if the reference clock changes (see HW-to-confirm #1).
+ * stays correct if the pixel or reference clock changes.
  *
- * === HW-TO-CONFIRM AT TASK 14 (ranked: most likely to bite first) ===========
- * 1. *** D-PHY REFERENCE CLOCK (the #1 lock-failure suspect) ***
- *    The SDK sources MIPI_REF from OSC_24M (BOARD_InitMipiDsiClock():
- *    mux = 1, div = 1 -> exactly 24,000,000 Hz).  Task 6 instead routes ROOT71
- *    through VIDEO_PLL (mux = 7, div = 27) -> 24,055,555 Hz, which sits
- *    24 * 10^3 Hz above the RM's 24 MHz input-divider floor with CN = 1 -- i.e.
- *    it only just clears the spec, and it inherits every bit of VIDEO_PLL
- *    fractional-N jitter into the D-PHY reference.  If the D-PHY does not lock
- *    on the board (mipiDsiBegin() returns false at the bounded LOCK poll, or it
- *    "locks" but the panel shows nothing), the FIRST thing to try is the SDK's
- *    choice: point ROOT71 at OSC_24M (mux = 1, divide = 1) in
- *    display_clock.cpp.  No change is needed here -- the divider search re-runs
- *    against whatever DSI_DPHY_REF_CLK_HZ says, and for 24,000,000 Hz it picks
- *    the same CN/CM/CO (giving a 696,000,000 Hz bit clock).  Update
- *    DSI_DPHY_REF_CLK_HZ to match if ROOT71 moves.
- * 2. *** DPI H-BLANKING vs THE LCDIFv2 PANEL TIMING (they DISAGREE today) ***
- *    See the "DPI H-TIMING" block below.  The DPI blanking byte counts here are
- *    derived from the SDK's own RPi-7" modeline (HSW 20 / HFP 70 / HBP 23),
- *    NOT from the mainline-Linux modeline Task 8 programmed into LCDIFv2
- *    (HSW 2 / HFP 1 / HBP 46) -- because the mainline one is arithmetically
- *    impossible for this DSI host.  On silicon these two MUST be made to agree.
- * 3. The SoC-level display-interface plumbing that BOARD_InitDisplayInterface()
- *    does around this driver is NOT performed anywhere in this library yet,
- *    because the registers are not in the core's imxrt1176.h and the QEMU model
- *    has no equivalent: (a) VIDEO_MUX->VID_MUX_CTRL.SET = MIPI_DSI_SEL (route
- *    LCDIFv2, not eLCDIF, into the DSI), (b) PGMC_BPC4->BPC_POWER_CTRL |=
- *    PSW_ON_SOFT | ISO_OFF_SOFT (MIPI power domain on, isolation off),
- *    (c) the IOMUXC_GPR->GPR62 MIPI_DSI_{PCLK,ESC,BYTE,DPI}_SOFT_RESET_N
- *    sequence -- all four deasserted around this bring-up (PCLK+ESC before the
- *    host/D-PHY/DPI config, BYTE+DPI after it; RM 49.3.7 names the same three
- *    reset domains).  Held in reset the DSI is inert, so expect to add these
- *    (core header defines + a call site) as the first Task-14 step.
- * 4. The D-PHY HS timing values below are the SDK's spec-derived defaults for
- *    the DESIRED bit clock; the SDK derives them before the PLL search and
- *    never re-derives them against the ACTUAL PLL output (DSI_GetDphyDefaultConfig
- *    is called with the desired value, DSI_InitDphy returns the actual).  That
- *    0.55% difference is transcribed faithfully, not corrected.
- * 5. Whether the RPi panel/TC358762 wants VSYNC/HSYNC active LOW (the SDK's
- *    choice, transcribed) is unproven here; note Task 8 left the LCDIFv2
- *    polarity at its all-clear default, which is ACTIVE HIGH -- another
- *    LCDIFv2-vs-DSI disagreement to settle on the board.
- *
- * === DPI H-TIMING: why this file does not use Task 8's modeline =============
+ * === DPI H-TIMING (the whole pipeline is on NXP's RPi-7" modeline) ===========
  * DSI_SetDpiConfig() converts each horizontal blanking period from DPI pixel
  * clocks into DSI bytes and then subtracts that period's DSI packet overhead:
  *     coff = numLanes * hsBitClk / (dpiPixelClk * 8)     [bytes per pixel-clock]
  *     HFP  = hfp * coff - 12   (RGB CRC + HFP header + HFP CRC)
  *     HBP  = hbp * coff - 10   (HSE + HBP header + HBP CRC + RGB packet header)
  *     HSA  = hsw * coff - 10   (HSS + HSA header + HSA CRC)
- * With this clock plan coff = 1 * 697,611,095 / (25,980,000 * 8) = 3.3565
- * bytes per pixel clock, so the mainline-Linux modeline Task 8 used
- * (HFP 1, HSW 2, HBP 46 -- lcdifv2.cpp) gives:
- *     HFP: 1 px  ->   3.36 B - 12 = -8.6    (UNDERFLOW)
- *     HSA: 2 px  ->   6.71 B - 10 = -3.3    (UNDERFLOW)
- *     HBP: 46 px -> 154.40 B - 10 = 144.4   (ok)
- * i.e. a 1-pixel front porch cannot carry the 12 bytes of packet overhead an
- * HFP blanking packet costs, at ANY legal bit rate (12 bytes would need
- * coff >= 12, i.e. a 2.49 GHz bit clock -- far past the 1.5 GHz VCO ceiling).
- * The mainline modeline is what the Raspberry Pi's own VC4 DSI host emits; it
- * is not representable on this DSI host.  NXP's RPi-7" support in
- * display_support.c therefore uses a different, longer-blanking 60 Hz modeline
- * for the same panel (DEMO_HSW 20 / DEMO_HFP 70 / DEMO_HBP 23, htotal 913 at a
- * ~28 MHz pixel clock; the vertical numbers DEMO_VSW 2 / DEMO_VFP 7 /
- * DEMO_VBP 21 are identical to the mainline ones and to Task 8's).  Those are
- * what this file transcribes, and the underflow check below turns a future
- * regression into DSI_FAIL rather than a garbage register.
+ * That subtraction is why the mainline-Linux RPi-7" modeline (HFP 1, HSW 2,
+ * HBP 46, htotal 849 -- what lcdifv2.cpp used through Task 10) is not merely
+ * inconvenient here but arithmetically IMPOSSIBLE: a 1-pixel front porch cannot
+ * carry the 12 bytes an HFP blanking packet costs at ANY legal bit rate (it
+ * would need coff >= 12, i.e. a 2.49 GHz bit clock against the 1.5 GHz VCO
+ * ceiling).  The mainline numbers are what the Raspberry Pi's own VC4 DSI host
+ * emits; they are not representable on this DSI host.
  *
- * The consequence, stated plainly: LCDIFv2 currently emits htotal 849 at
- * 25.98 MHz while the DSI host is told to expect htotal 913.  QEMU cannot see
- * the mismatch (neither model checks timing), so DSI_OK stays green -- but on
- * real hardware ONE of the two has to move.  The recommended fix at Task 14 is
- * to move LCDIFv2 (and the pixel clock) onto the SDK's modeline, since that is
- * the one NXP validated against this panel on this SoC: lcdifv2.cpp HFP/HSW/HBP
- * -> 70/20/23, and ROOT70 -> ~27.9 MHz (913 * 510 * 60 = 27.94 MHz; the SDK
- * uses PLL_528/19 = 27.789 MHz, or VIDEO_PLL/23 = 28.24 MHz stays on the
- * existing VIDEO_PLL source).  That is deliberately NOT done here: it changes
- * Task 6's and Task 8's verified deliverables and their documented derivations,
- * and the board is the only oracle that can say which modeline the panel
- * actually accepts.
+ * So the whole pipeline -- lcdifv2.cpp's modeline, display_clock.cpp's ROOT70
+ * pixel clock and the DPI blanking here -- is aligned on NXP's own, validated,
+ * longer-blanking RPi-7" modeline (display_support.c, DEMO_PANEL_RASPI_7INCH):
+ * DEMO_HSW 20 / DEMO_HFP 70 / DEMO_HBP 23 (htotal 913) with the vertical
+ * numbers DEMO_VSW 2 / DEMO_VFP 7 / DEMO_VBP 21 (vtotal 510) that mainline and
+ * NXP already agreed on.  With coff = 1 * 768,000,000 / (28,239,130 * 8) =
+ * 3.3995 bytes per pixel clock that gives:
+ *     HFP: 70 px -> 237.97 B - 12 = 225   (register 225)
+ *     HBP: 23 px ->  78.18 B - 10 =  68   (register  68)
+ *     HSA: 20 px ->  67.99 B - 10 =  57   (register  57)
+ * all comfortably positive.  The underflow check below stays: it turns a future
+ * modeline/clock regression into DSI_FAIL rather than a garbage register.
+ *
+ * === HW-TO-CONFIRM AT TASK 14 (ranked: most likely to bite first) ===========
+ * 1. The 60.65 Hz refresh the ROOT70 divider lands on (28,239,130 / (913*510)).
+ *    display_clock.cpp explains why exactly 60.00 Hz is not reachable from
+ *    VIDEO_PLL without retuning the PLL itself.  If the panel/TC358762 objects,
+ *    that retune -- not a modeline change -- is the fix.
+ * 2. The D-PHY HS timing values below are the SDK's spec-derived defaults for
+ *    the DESIRED bit clock; the SDK derives them before the PLL search and
+ *    never re-derives them against the ACTUAL PLL output (DSI_GetDphyDefaultConfig
+ *    is called with the desired value, DSI_InitDphy returns the actual).  That
+ *    0.73% difference is transcribed faithfully, not corrected.
+ * 3. Whether the RPi panel/TC358762 wants VSYNC/HSYNC active LOW (the SDK's
+ *    choice, transcribed) is unproven here.  lcdifv2.cpp now matches this
+ *    file's kDSI_Dpi{V,H}syncActiveLow with LCDIFV2_CTRL_INV_VS|INV_HS, so the
+ *    two blocks at least AGREE -- but only the board can say whether the pair
+ *    of them is right.
+ * 4. Everything the QEMU model cannot see: the D-PHY actually locking, at what
+ *    bit rate, whether the escape/reference clocks are legal, and whether the
+ *    PGMC power-domain handshake completes (the model is a plain RW register
+ *    file; the RM's BPC_FLAG / PSW acknowledge path is not polled here because
+ *    BOARD_InitDisplayInterface() does not poll it either).
  * =============================================================================
  */
 #include "mipi_dsi.h"
@@ -150,8 +156,9 @@ constexpr uint32_t PANEL_HEIGHT = 480u;
 constexpr uint32_t DSI_LANES = 1u;
 
 // DPI blanking, in DPI pixel clocks -- display_support.c's DEMO_HSW/HFP/HBP and
-// DEMO_VSW/VFP/VBP for DEMO_PANEL_RASPI_7INCH.  See the "DPI H-TIMING" block in
-// the file header for why the horizontal set differs from lcdifv2.cpp's.
+// DEMO_VSW/VFP/VBP for DEMO_PANEL_RASPI_7INCH.  IDENTICAL to the modeline
+// lcdifv2.cpp programs into HSYN_PARA/VSYN_PARA; see the "DPI H-TIMING" block
+// in the file header.
 constexpr uint32_t DPI_HSW = 20u, DPI_HFP = 70u, DPI_HBP = 23u;
 constexpr uint32_t DPI_VFP = 7u,  DPI_VBP = 21u;   // DEMO_VSW (2) is not a DPI register
 
@@ -162,8 +169,11 @@ constexpr uint32_t DSI_HFP_OVERHEAD_BYTE = 12u;
 constexpr uint32_t DSI_HBP_OVERHEAD_BYTE = 10u;
 
 // === Clock plan (see the file header for the arithmetic) =====================
-constexpr uint32_t DSI_DPI_PIXEL_CLK_HZ = 25980000u;  // ROOT70, VIDEO_PLL/25
-constexpr uint32_t DSI_DPHY_REF_CLK_HZ  = 24055555u;  // ROOT71, VIDEO_PLL/27  <- HW-to-confirm #1
+// These MUST track display_clock.cpp's ROOT70/71/72 dividers -- they are the
+// same three roots, restated here because the DPI byte-count and D-PHY PLL
+// arithmetic below needs them as numbers.
+constexpr uint32_t DSI_DPI_PIXEL_CLK_HZ = 28239130u;  // ROOT70, VIDEO_PLL/23
+constexpr uint32_t DSI_DPHY_REF_CLK_HZ  = 24000000u;  // ROOT71, OSC_24M (mux 1, div 1)
 constexpr uint32_t DSI_ESC_ROOT_CLK_HZ  = 46392857u;  // ROOT72, VIDEO_PLL/14
 constexpr uint32_t DSI_TX_ESC_CLK_HZ    = DSI_ESC_ROOT_CLK_HZ / 3u;  // clock group div0+1 = 3
 
@@ -230,12 +240,51 @@ constexpr uint32_t CCM_CLOCK_GROUP_CONTROL_OFF          = (1u << 24);
 constexpr uint32_t MIPI_DSI_GROUP_RESET_DIV = 2u;
 constexpr uint32_t MIPI_DSI_GROUP_DIV0      = 2u;
 
+// === Display-interface plumbing (BOARD_InitDisplayInterface) ================
+// Register/bit names all come from the core's imxrt1176.h; see the
+// "DISPLAY-INTERFACE PLUMBING" block in the file header for the sequence and
+// the RM citations.  Grouped here so the phases below read as intent.
+//
+// The two GPR62 deassert groups, named after what they gate:
+//   LOCK group  (PCLK = APB domain, ESC = escape domain) -- released BEFORE the
+//               D-PHY is configured: a block whose APB/escape clocks are held
+//               in reset cannot be programmed or lock its PLL.
+//   DATA group  (BYTE, DPI = pixel domain) -- released AFTER, once the link and
+//               video-mode config they stream with is in place.
+constexpr uint32_t GPR62_DSI_LOCK_RESET_N = IOMUXC_GPR62_MIPI_DSI_PCLK_SOFT_RESET_N |
+                                            IOMUXC_GPR62_MIPI_DSI_ESC_SOFT_RESET_N;
+constexpr uint32_t GPR62_DSI_DATA_RESET_N = IOMUXC_GPR62_MIPI_DSI_BYTE_SOFT_RESET_N |
+                                            IOMUXC_GPR62_MIPI_DSI_DPI_SOFT_RESET_N;
+constexpr uint32_t GPR62_DSI_ALL_RESET_N  = GPR62_DSI_LOCK_RESET_N | GPR62_DSI_DATA_RESET_N;
+
+// PGMC_BPC4 (MIPI power domain): software power-on + isolation-off, exactly
+// the pair BOARD_InitDisplayInterface() step "1." sets.
+constexpr uint32_t PGMC_MIPI_POWER_ON = PGMC_BPC_POWER_CTRL_PSW_ON_SOFT |
+                                        PGMC_BPC_POWER_CTRL_ISO_OFF_SOFT;
+
+// === APB group-1 interrupt-status bits ======================================
+// imxrt1176.h defines DSI_APB_IRQ_STATUS but no field macros for it, so this is
+// spelled out from the SDK enum: fsl_mipi_dsi.h _dsi_interrupt,
+// kDSI_InterruptGroup1ApbNotIdle = (1UL << 0U) -- confirmed by RM 49.7.3.10
+// (IRQ_STATUS, "[0] - State machine not idle").  Reading IRQ_STATUS clears it
+// on this IP -- that is what DSI_GetAndClearInterruptStatus() relies on (a
+// plain read, no write-back), and what the QEMU model implements.
+constexpr uint32_t DSI_INT_GROUP1_APB_NOT_IDLE = (1u << 0);
+
 // ---------------------------------------------------------------------------
 // D-PHY PLL divider search + CN/CM register encodings.
 // Transcribed from fsl_mipi_dsi.c DSI_DphyGetPllDivider() /
 // DSI_EncodeDphyPllCn() / DSI_EncodeDphyPllCm().  Kept as runtime code rather
-// than folded into constants so the HW-to-confirm #1 reference-clock swap
-// (VIDEO_PLL/27 -> OSC_24M) needs no arithmetic here.
+// than folded into constants so a change of pixel or reference clock needs no
+// arithmetic here.
+//
+// dphyGetPllDivider() below (and dphyDefaultTiming() further down) reproduce
+// NXP SDK logic and comment text closely enough that the BSD-3-Clause notice
+// travels with them:
+//   Copyright 2020-2022, 2024-2026 NXP.  All rights reserved.
+//   SPDX-License-Identifier: BSD-3-Clause
+// (source: mcuxsdk drivers/mipi_dsi_split/fsl_mipi_dsi.c).  The rest of this
+// file is MIT, per the header.
 // ---------------------------------------------------------------------------
 uint32_t dphyEncodePllCn(uint32_t cn) {
   // DSI_EncodeDphyPllCn(): CN 1 is a special case; 2..32 index a packed table.
@@ -295,6 +344,11 @@ uint32_t dphyGetPllDivider(uint32_t *cn, uint32_t *cm, uint32_t *co,
 // (+ its DSI_NsToByteClk / DSI_NsUiToByteClk helpers).  Every comment quoting a
 // D-PHY spec minimum ("At least 100ns", "40ns+4*UI to 85ns+6*UI", ...) is the
 // SDK's own.  All integer arithmetic, exactly as the SDK does it.
+//
+// Substantially copied from NXP source, so its notice travels with it:
+//   Copyright 2020-2022, 2024-2026 NXP.  All rights reserved.
+//   SPDX-License-Identifier: BSD-3-Clause
+// (source: mcuxsdk drivers/mipi_dsi_split/fsl_mipi_dsi.c).
 // ---------------------------------------------------------------------------
 struct DphyTiming {
   uint32_t tHsExit_ByteClk;
@@ -392,7 +446,39 @@ bool dpiBlankingBytes(uint32_t pixels, uint32_t overheadBytes,
 }  // namespace
 
 bool mipiDsiBegin() {
-  // === MIPI-DSI clock GROUP (TxClkEsc divider) ===============================
+  // ==========================================================================
+  // PHASE 1 -- display-interface plumbing, up to and including ASSERTING the
+  // MIPI-DSI resets.  BOARD_InitDisplayInterface() (display_support.c:501-537)
+  // steps: CLOCK_EnableClock(kCLOCK_Video_Mux), the VID_MUX_CTRL.SET, its
+  // step "1. Power on and isolation off" and step "2. Assert MIPI reset".
+  // ==========================================================================
+
+  // Ungate the VIDEO_MUX register file (LPCG136 = kCLOCK_Video_Mux) before
+  // writing it -- BOARD_InitDisplayInterface()'s very first statement.  DIRECT
+  // bit0 = ON, same idiom as displayClockInit()'s LPCG130/131.
+  CCM_LPCG136_DIRECT = 1u;
+
+  // Route LCDIFv2 (not the eLCDIF) into the DSI's DPI input.  Written through
+  // the MXS atomic SET alias exactly as the SDK does, so the other *_SEL bits
+  // in VID_MUX_CTRL are untouched.
+  VIDEO_MUX_VID_MUX_CTRL_SET = VIDEO_MUX_VID_MUX_CTRL_MIPI_DSI_SEL;
+
+  // MIPI power domain: software power-on + isolation-off (read-modify-write,
+  // like the SDK's |=; the rest of BPC_POWER_CTRL is not ours to clear).
+  PGMC_BPC4_BPC_POWER_CTRL |= PGMC_MIPI_POWER_ON;
+
+  // Assert all four MIPI-DSI soft resets.  READ-MODIFY-WRITE: the reset bits
+  // are active LOW (clear = held in reset) and GPR62's POR value 0x000002DB
+  // carries D-PHY trim defaults in bits 13:0 that a blind write would destroy.
+  // Snapshot the pre-assert value first so the verify at the end can prove
+  // those bits survived all three read-modify-writes.
+  const uint32_t gpr62_before = IOMUXC_GPR62;
+  IOMUXC_GPR62 &= ~GPR62_DSI_ALL_RESET_N;
+
+  // ==========================================================================
+  // PHASE 2 -- MIPI-DSI clock GROUP (TxClkEsc divider).
+  // BOARD_InitDisplayInterface() step "3. Setup clock".
+  // ==========================================================================
   // Mirrors BOARD_InitMipiDsiClock()'s CLOCK_SetGroupConfig(kCLOCK_Group_MipiDsi,
   // {clockOff = false, resetDiv = 2, div0 = 2}) -- the step Task 6 did not do.
   // Hoisted into a const so the write and the readback verify below share one
@@ -403,6 +489,26 @@ bool mipiDsiBegin() {
   // clockOff = false -> the OFF bit is left clear (spelled out rather than
   // implied, since "not setting a bit" is the config here).
   CCM_CLOCK_GROUP1_CONTROL = mipi_group_ctrl & ~CCM_CLOCK_GROUP_CONTROL_OFF;
+
+  // ==========================================================================
+  // PHASE 3 -- DEASSERT the APB (PCLK) and escape (ESC) clock domains.
+  // BOARD_InitDisplayInterface() step "4. Deassert PCLK and ESC reset".
+  // This is the FIRST of the two deasserts that straddle the config below:
+  // nothing in phase 4 -- not the host registers, not the D-PHY, and above all
+  // not the PLL lock -- can work while these two domains are held in reset.
+  // (RM 49.6's init procedure de-asserts "all REMAINING resets" only after the
+  // controller/D-PHY are programmed; these two are the ones that must come out
+  // before it -- see the file header.)  Note the DSI register file answers
+  // reads and writes either way, so skipping this does not fault: it produces a
+  // silent, dead block whose D-PHY simply never locks.
+  // ==========================================================================
+  IOMUXC_GPR62 |= GPR62_DSI_LOCK_RESET_N;
+
+  // ==========================================================================
+  // PHASE 4 -- the peripheral itself: host core, D-PHY, DPI video mode.
+  // BOARD_InitDisplayInterface() step "5. Configures peripheral"
+  // (= BOARD_SetMipiDsiConfig()).
+  // ==========================================================================
 
   // === DSI_Init(): host core config =========================================
   // Peripheral clock is already ungated (displayClockInit() turned on LPCG131
@@ -441,16 +547,19 @@ bool mipiDsiBegin() {
   // Desired HS bit clock -- BOARD_SetMipiDsiConfig():
   //   mipiDsiDphyBitClkFreq_Hz = dpiClk * (24 / numLanes);
   //   mipiDsiDphyBitClkFreq_Hz = (mipiDsiDphyBitClkFreq_Hz / 8) * 9;
-  // 25,980,000 * 24 = 623,520,000; * 9/8 = 701,460,000 Hz.
-  const uint32_t desiredBitClk_Hz =
+  // 28,239,130 * 24 = 677,739,120; * 9/8 = 762,456,510 Hz.
+  // (desired_bit_clk_hz / actual_bit_clk_hz keep the SDK's own variable names,
+  // re-spelled in this file's snake_case -- see mipiDsiDphyBitClkFreq_Hz in
+  // BOARD_SetMipiDsiConfig() and DSI_InitDphy()'s return value.)
+  const uint32_t desired_bit_clk_hz =
       ((DSI_DPI_PIXEL_CLK_HZ * (24u / DSI_LANES)) / 8u) * 9u;
 
   uint32_t cn = 0u, cm = 0u, co = 0u;
-  const uint32_t actualBitClk_Hz =
-      dphyGetPllDivider(&cn, &cm, &co, DSI_DPHY_REF_CLK_HZ, desiredBitClk_Hz);
+  const uint32_t actual_bit_clk_hz =
+      dphyGetPllDivider(&cn, &cm, &co, DSI_DPHY_REF_CLK_HZ, desired_bit_clk_hz);
   // "If could not find dividers for the output PLL frequency" the SDK returns 0
   // and the caller is left with an unusable PHY; here that is a hard failure.
-  if (actualBitClk_Hz == 0u) return false;
+  if (actual_bit_clk_hz == 0u) return false;
 
   const uint32_t dphy_cn = dphyEncodePllCn(cn) & DSI_DPHY_CN_MASK;
   const uint32_t dphy_cm = dphyEncodePllCm(cm) & DSI_DPHY_CM_MASK;
@@ -460,9 +569,9 @@ bool mipiDsiBegin() {
   DSI_DPHY_CO = dphy_co;
 
   // HS timing, derived against the DESIRED bit clock (the SDK calls
-  // DSI_GetDphyDefaultConfig() before the PLL search -- see HW-to-confirm #4)
+  // DSI_GetDphyDefaultConfig() before the PLL search -- see HW-to-confirm #2)
   // and the TxClkEsc the clock group above produces.
-  const DphyTiming t = dphyDefaultTiming(desiredBitClk_Hz, DSI_TX_ESC_CLK_HZ);
+  const DphyTiming t = dphyDefaultTiming(desired_bit_clk_hz, DSI_TX_ESC_CLK_HZ);
   DSI_DPHY_M_PRG_HS_PREPARE  = t.tHsPrepare_HalfEscClk - DSI_THS_PREPARE_HALF_ESC_CLK_BASE;
   DSI_DPHY_MC_PRG_HS_PREPARE = t.tClkPrepare_HalfEscClk - DSI_TCLK_PREPARE_HALF_ESC_CLK_BASE;
   DSI_DPHY_M_PRG_HS_ZERO     = t.tHsZero_ByteClk - DSI_THS_ZERO_BYTE_CLK_BASE;
@@ -521,9 +630,12 @@ bool mipiDsiBegin() {
   const uint32_t dpi_vactive      = PANEL_HEIGHT & DSI_DPI_VACTIVE_MASK;
 
   uint32_t dpi_hfp = 0u, dpi_hbp = 0u, dpi_hsa = 0u;
-  if (!dpiBlankingBytes(DPI_HFP, DSI_HFP_OVERHEAD_BYTE, actualBitClk_Hz, &dpi_hfp) ||
-      !dpiBlankingBytes(DPI_HBP, DSI_HBP_OVERHEAD_BYTE, actualBitClk_Hz, &dpi_hbp) ||
-      !dpiBlankingBytes(DPI_HSW, DSI_HSA_OVERHEAD_BYTE, actualBitClk_Hz, &dpi_hsa)) {
+  // An early `return false` here (or at the divider search above) leaves the
+  // BYTE/DPI domains still asserted -- i.e. the DSI stays inert rather than
+  // half-configured and streaming.  That is the safe direction to fail in.
+  if (!dpiBlankingBytes(DPI_HFP, DSI_HFP_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hfp) ||
+      !dpiBlankingBytes(DPI_HBP, DSI_HBP_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hbp) ||
+      !dpiBlankingBytes(DPI_HSW, DSI_HSA_OVERHEAD_BYTE, actual_bit_clk_hz, &dpi_hsa)) {
     return false;   // blanking too short to carry its packet overhead
   }
 
@@ -545,13 +657,33 @@ bool mipiDsiBegin() {
   DSI_DPI_VFP                    = DPI_VFP;
   DSI_DPI_VACTIVE                = dpi_vactive;
 
+  // ==========================================================================
+  // PHASE 5 -- DEASSERT the byte and pixel(DPI) clock domains.
+  // BOARD_InitDisplayInterface() step "6. Deassert BYTE and DBI reset".
+  // The SECOND of the two deasserts straddling phase 4: these are the domains
+  // that carry video data, released only now that the link (phase 4's D-PHY)
+  // and the DPI video-mode config they will stream with are both in place.
+  // ==========================================================================
+  IOMUXC_GPR62 |= GPR62_DSI_DATA_RESET_N;
+
   // === Verify ===============================================================
-  // DSI_OK = D-PHY locked AND PLL/TX powered up AND the host + DPI registers
-  // read back exactly the locals written above (same single-source-of-truth
-  // rule as lcdifv2.cpp -- no second, independently spelled-out expectation).
-  // This deliberately mirrors what the QEMU model calls "dsi_ready" (PD_PLL 0,
-  // PD_TX 0, DPI resolution non-zero) and then goes further.
+  // DSI_OK = the plumbing landed AND the D-PHY locked AND PLL/TX are powered up
+  // AND the host + DPI registers read back exactly the locals written above
+  // (same single-source-of-truth rule as lcdifv2.cpp -- no second,
+  // independently spelled-out expectation).  This deliberately mirrors what the
+  // QEMU model calls "dsi_ready" (D-PHY locked, PD_TX 0, DPI resolution
+  // non-zero, BYTE+DPI out of reset, DSI fed from LCDIFv2) and then goes
+  // further.  dphy_locked is the load-bearing term: the LOCK poll above cannot
+  // succeed unless phase 3 really released the APB/escape domains.
+  const uint32_t gpr62_after = IOMUXC_GPR62;
   return dphy_locked &&
+         // plumbing: all four soft resets released, and the read-modify-writes
+         // preserved every other GPR62 bit (the POR trim defaults in [13:0]).
+         ((gpr62_after & GPR62_DSI_ALL_RESET_N) == GPR62_DSI_ALL_RESET_N) &&
+         ((gpr62_after & ~GPR62_DSI_ALL_RESET_N) ==
+          (gpr62_before & ~GPR62_DSI_ALL_RESET_N)) &&
+         ((VIDEO_MUX_VID_MUX_CTRL & VIDEO_MUX_VID_MUX_CTRL_MIPI_DSI_SEL) != 0u) &&
+         ((PGMC_BPC4_BPC_POWER_CTRL & PGMC_MIPI_POWER_ON) == PGMC_MIPI_POWER_ON) &&
          ((DSI_DPHY_PD_PLL & 1u) == 0u) &&
          ((DSI_DPHY_PD_TX  & 1u) == 0u) &&
          (DSI_DPHY_CN == dphy_cn) &&
@@ -572,6 +704,14 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
               const uint8_t *payload, uint32_t len) {
   if (len > DSI_TX_MAX_PAYLOAD_BYTE) return false;   // FSL_DSI_TX_MAX_PAYLOAD_BYTE
   if (len != 0u && payload == nullptr) return false;
+  // PKT_CONTROL[17:16] is documented "Reserved" for THIS part (RM 49.7.3.3.4);
+  // the virtual-channel encoding in that field comes from NXP's LEGACY flat
+  // mipi_dsi driver, not from this SoC's register definition.  vc = 0 (the only
+  // value this library ever uses, and what the SDK's own dsiDevice for every
+  // evkbmimxrt1170 panel sets) writes zeroes there either way, so it is
+  // harmless -- but anything else would be writing a reserved field on a
+  // guess, so reject it rather than pretend to support it.
+  if (virtualChannel != 0u) return false;
 
   // Wait for the APB state machine to go idle before touching PKT_CONTROL --
   // DSI_TransferBlocking()'s first step, but BOUNDED.
@@ -582,15 +722,15 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
   }
   if ((DSI_APB_PKT_STATUS & DSI_APB_PKT_STATUS_NOT_IDLE) != 0u) return false;
 
-  uint32_t wordCount;
+  uint32_t word_count;   // SDK spelling: wordCount in DSI_PrepareApbTransfer()
   if (len <= 2u) {
     // SHORT packet -- DSI_PrepareApbTransfer(): the (up to) two data bytes ARE
     // the word-count field, (data1 << 8) | data0, and NOTHING is written to
     // TX_PAYLOAD.  This is byte-for-byte the sequence the Task-9 probe
     // (dsiApbShortWrite) proved against the QEMU model.
-    wordCount = 0u;
-    if (len >= 1u) wordCount = payload[0];
-    if (len == 2u) wordCount |= ((uint32_t)payload[1] << 8);
+    word_count = 0u;
+    if (len >= 1u) word_count = payload[0];
+    if (len == 2u) word_count |= ((uint32_t)payload[1] << 8);
   } else {
     // LONG packet -- DSI_WriteApbTxPayloadExt() then wordCount = payload size.
     // The FIFO takes 4 bytes per 32-bit word, little-endian, with the final
@@ -604,18 +744,44 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
       }
       DSI_APB_TX_PAYLOAD = w;
     }
-    wordCount = len;
+    word_count = len;
   }
 
   // DSI_SetApbPacketControl(): word count | virtual channel | data type.  No HS
-  // flag and no BTA -- v1 is LP TX-only (see mipi_dsi.h).  For virtualChannel 0
-  // this is bit-identical to the value the Task-9 probes wrote.
-  DSI_APB_PKT_CONTROL = DSI_APB_PKT_CONTROL_WORD_COUNT(wordCount) |
+  // flag and no BTA -- v1 is LP TX-only (see mipi_dsi.h).  The VC term is kept
+  // (rather than dropped) so the write matches the SDK's composition
+  // byte-for-byte; with virtualChannel forced to 0 above it contributes zero to
+  // the reserved [17:16] field.
+  DSI_APB_PKT_CONTROL = DSI_APB_PKT_CONTROL_WORD_COUNT(word_count) |
                         DSI_APB_PKT_CONTROL_VC(virtualChannel) |
                         DSI_APB_PKT_CONTROL_HEADER_TYPE(dataType);
 
   // DSI_SendApbPacket(): commit it.
   DSI_APB_SEND_PACKET = DSI_APB_SEND_PACKET_TX_SEND;
+
+  // "Make sure the transfer is started" -- DSI_TransferBlocking()
+  // (fsl_mipi_dsi.c ~1090-1099) spins until the group-1 APB-not-idle interrupt
+  // status ASSERTS before it starts polling for completion.  Without this step,
+  // on silicon the very first completion poll below can legitimately read
+  // "idle" simply because the state machine has not started yet, and dsiWrite()
+  // would report success for a packet that never went out -- which would
+  // silently corrupt the bridge-init sequencing that depends on it.  BOUNDED,
+  // like every other poll here.  Both status registers are read, group 2 first
+  // then group 1, exactly as DSI_GetAndClearInterruptStatus() does -- the SDK's
+  // name says the plain read is what clears them (the RM lists both as "R"
+  // without spelling the side effect out), so reading both is what keeps a
+  // latched status from leaking into the next transfer.
+  spins = 0u;
+  bool started = false;
+  while (++spins < APB_IDLE_SPIN_CAP) {
+    (void)DSI_APB_IRQ_STATUS2;
+    const uint32_t irq_g1 = DSI_APB_IRQ_STATUS;
+    if ((irq_g1 & DSI_INT_GROUP1_APB_NOT_IDLE) != 0u) {
+      started = true;
+      break;
+    }
+  }
+  if (!started) return false;
 
   // Wait for the transfer to finish -- BOUNDED.  DSI_TransferBlocking() polls
   // the same PKT_STATUS NOT_IDLE bit (and separately watches RX_ERROR_STATUS
@@ -626,7 +792,18 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
          ++spins < APB_IDLE_SPIN_CAP) {
     // spin until idle or the cap trips
   }
-  return (DSI_APB_PKT_STATUS & DSI_APB_PKT_STATUS_NOT_IDLE) == 0u;
+  // One read, then every decision off that single sample (the register is
+  // live; re-reading it per test could mix two different states).
+  const uint32_t pkt_status = DSI_APB_PKT_STATUS;
+  if ((pkt_status & DSI_APB_PKT_STATUS_NOT_IDLE) != 0u) return false;
+  // TX FIFO over/underflow: the packet went out malformed (or not at all).
+  // fsl_mipi_dsi.h kDSI_ApbTxOverflow / kDSI_ApbTxUnderflow, PKT_STATUS bits
+  // 3 and 4 (RM 49.7.3.5.4: "[3] - Tx FIFO overflow", "[4] - Tx FIFO
+  // underflow").  The SDK's blocking path never checks these; a gate
+  // that silently ignores a corrupted bridge-init packet is exactly the kind of
+  // false green Task 12 must not inherit.
+  return (pkt_status & (DSI_APB_PKT_STATUS_TX_OVERFLOW |
+                        DSI_APB_PKT_STATUS_TX_UNDERFLOW)) == 0u;
 }
 
 #endif

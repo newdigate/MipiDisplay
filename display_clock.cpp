@@ -42,24 +42,48 @@
  *    comment.  postDivider is fixed 0: the direct-register set exposes no
  *    post-divider field, so the VIDEO_PLL output equals the VCO.)
  *
- *   root (mux = VIDEO_PLL)        divide  frequency   intended target (see the notes below)
- *   ROOT70 LCDIFv2 pixel            /25   25.98 MHz   ~25.98 MHz RPi 7" pixel (plan)   (*)
- *   ROOT71 MIPI_REF (D-PHY ref)     /27   24.06 MHz   24 MHz D-PHY reference (SDK)     (**)
- *   ROOT72 MIPI_ESC                 /14   46.39 MHz   ~48 MHz escape clock (SDK)       (**)
+ *   root                          source      divide  frequency    intended target
+ *   ROOT70 LCDIFv2 pixel          VIDEO_PLL     /23   28.239 MHz   ~28 MHz RPi 7" pixel   (*)
+ *   ROOT71 MIPI_REF (D-PHY ref)   OSC_24M       / 1   24.000 MHz   24 MHz D-PHY ref (SDK) (**)
+ *   ROOT72 MIPI_ESC               VIDEO_PLL     /14   46.393 MHz   ~48 MHz escape (SDK)   (***)
  *
  *   ("frequency" is what this driver actually produces; "intended target" is the
- *    value it aims to approximate -- for the pixel clock that target is the plan's
- *    mainline-Linux modeline (*), for the MIPI roots it is the SDK's own (**).)
+ *    value it aims to approximate.)
  *
- *   (*)  BOARD_InitLcdifClock() targets ~28 MHz for the RPi 7" panel via
- *        PLL_528/19; the display bring-up plan targets the tighter mainline-
- *        Linux 25.98 MHz pixel clock from VIDEO_PLL instead.  HW-to-confirm.
- *   (**) BOARD_InitMipiDsiClock() sources the D-PHY reference from OSC_24M
- *        (mux=1) and the escape clock from PLL_528/11 (48 MHz); the plan routes
- *        BOTH through VIDEO_PLL (mux=7), so they land NEAR but not ON the SDK
- *        targets (24.06 vs 24 MHz, 46.4 vs 48 MHz).  Whether the D-PHY PLL
- *        tolerates 24.06 MHz rather than a clean 24 MHz is HW-to-confirm at
- *        Task 14 (if not, ROOT71 should fall back to OSC_24M, mux=1).
+ *   (*)   ROOT70 feeds the LCDIFv2 pixel clock AND (as DSI_DPI_PIXEL_CLK_HZ) the
+ *         DSI host's DPI byte-count arithmetic, so it is sized from the modeline
+ *         lcdifv2.cpp programs -- NXP's validated RPi-7" one, htotal 913 x
+ *         vtotal 510 (display_support.c DEMO_HSW/HFP/HBP + DEMO_VSW/VFP/VBP for
+ *         DEMO_PANEL_RASPI_7INCH).  BOARD_InitLcdifClock() reaches ~28 MHz for
+ *         that panel as PLL_528 / 19 = 27.789 MHz; staying on VIDEO_PLL (so this
+ *         file keeps a single PLL source) the nearest integer divider is
+ *             649,500,000 / 23 = 28,239,130 Hz
+ *         giving 28,239,130 / (913 * 510) = 28,239,130 / 465,630 = 60.65 Hz.
+ *         60.65 Hz rather than exactly 60 Hz is deliberate: 60.0 Hz would need
+ *         913 * 510 * 60 = 27,937,800 Hz, which is not VIDEO_PLL / N for any
+ *         integer N (27,937,800 * 23 = 642.6 MHz would need loopDivider 26.77,
+ *         below the PLL's 27 floor), i.e. it would mean retuning VIDEO_PLL and
+ *         dragging ROOT72/TxClkEsc along with it.  A ~1% refresh offset is well
+ *         inside what this panel's TC358762 bridge tolerates -- but it is
+ *         HW-to-confirm at Task 14, and if the panel objects the fix is to
+ *         retune VIDEO_PLL for an exact 27.9378 MHz rather than to touch ROOT70.
+ *         (Through Task 10 this root was /25 = 25.98 MHz, sized from the
+ *         mainline-Linux modeline; that modeline is arithmetically impossible
+ *         through this SoC's DSI host -- see the "DPI H-TIMING" block in
+ *         mipi_dsi.cpp -- so the whole pipeline moved to NXP's.)
+ *   (**)  ROOT71 is the D-PHY PLL *reference*, and it is the one root that must
+ *         NOT come from VIDEO_PLL: at VIDEO_PLL / 27 = 24,055,555 Hz it cleared
+ *         the RM 49.3.5.2 input-divider floor (24 MHz with CN = 1) by only
+ *         55 kHz, and it injected VIDEO_PLL's fractional-N jitter straight into
+ *         the PHY reference.  BOARD_InitMipiDsiClock() sources it from OSC_24M
+ *         (mux = 1, div = 1 -> exactly 24,000,000 Hz) and so do we.  The mux
+ *         value is fsl_clock.h kCLOCK_MIPI_REF_ClockRoot_MuxOsc24MOut = 1U
+ *         (CCM_CLOCK_ROOT_MUX_OSC_24M in imxrt1176.h).
+ *   (***) BOARD_InitMipiDsiClock() sources the escape clock from PLL_528/11
+ *         (48 MHz); this file keeps it on VIDEO_PLL (mux = 7), landing NEAR but
+ *         not ON that target (46.4 vs 48 MHz).  The MIPI-DSI clock group then
+ *         divides it by 3 for TxClkEsc = 15.46 MHz, inside the 12-20 MHz band
+ *         the SDK quotes (mipi_dsi.cpp does that divide).  HW-to-confirm.
  */
 #include "display_clock.h"
 #if defined(__IMXRT1176__)
@@ -77,9 +101,9 @@ constexpr uint32_t ROOT_MUX_SHIFT = 8u;
 constexpr uint32_t root_ctrl(uint32_t mux, uint32_t divide) {
     return (mux << ROOT_MUX_SHIFT) | ((divide - 1u) & 0xFFu);
 }
-constexpr uint32_t ROOT70_LCDIFV2_VAL  = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 25u); // 649.5/25 = 25.98 MHz
-constexpr uint32_t ROOT71_MIPI_REF_VAL = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 27u); // 649.5/27 = 24.06 MHz
-constexpr uint32_t ROOT72_MIPI_ESC_VAL = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 14u); // 649.5/14 = 46.39 MHz
+constexpr uint32_t ROOT70_LCDIFV2_VAL  = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 23u); // 649.5/23 = 28.239 MHz
+constexpr uint32_t ROOT71_MIPI_REF_VAL = root_ctrl(CCM_CLOCK_ROOT_MUX_OSC_24M,    1u); // OSC_24M/1 = 24.000 MHz
+constexpr uint32_t ROOT72_MIPI_ESC_VAL = root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, 14u); // 649.5/14 = 46.393 MHz
 
 // Bounded STABLE poll: a hard spin cap so a future model/silicon regression
 // fails PLL_OK instead of hanging QEMU forever.  The QEMU ANADIG model reports

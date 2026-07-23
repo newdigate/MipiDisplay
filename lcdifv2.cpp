@@ -27,29 +27,50 @@
  * SW_RESET zeroes.
  *
  * === PANEL TIMING (RPi 7" v1.1) =============================================
- * From the mainline-Linux modeline transcribed in the design spec (sec 3):
- * 800x480 active, htotal 849 (hsync_start 801, hsync_end 803), vtotal 510
- * (vsync_start 487, vsync_end 489). LCDIFv2's HSYN_PARA/VSYN_PARA encode
- * front-porch/pulse-width/back-porch (FP/PW/BP), not start/end positions
- * (see LCDIFV2_SetDisplayConfig() in fsl_lcdifv2.c), so:
- *   HFP = hsync_start - hactive     = 801 - 800 = 1
- *   HSW = hsync_end   - hsync_start = 803 - 801 = 2
- *   HBP = htotal      - hsync_end   = 849 - 803 = 46
- *   VFP = vsync_start - vactive     = 487 - 480 = 7
- *   VSW = vsync_end   - vsync_start = 489 - 487 = 2
- *   VBP = vtotal      - vsync_end   = 510 - 489 = 21
- * (check: htotal 800+1+2+46 = 849; vtotal 480+7+2+21 = 510.)
+ * NXP's validated RPi-7" modeline, transcribed from mcuxsdk-examples
+ * _boards/evkbmimxrt1170/display_support.c (DEMO_PANEL_RASPI_7INCH):
+ *   DEMO_HSW 20 / DEMO_HFP 70 / DEMO_HBP 23
+ *   DEMO_VSW  2 / DEMO_VFP  7 / DEMO_VBP 21
+ * LCDIFv2's HSYN_PARA/VSYN_PARA encode front-porch/pulse-width/back-porch
+ * (FP/PW/BP) directly (see LCDIFV2_SetDisplayConfig() in fsl_lcdifv2.c), so
+ * those six numbers go in as-is:
+ *   htotal = 800 + 70 + 20 + 23 = 913
+ *   vtotal = 480 +  7 +  2 + 21 = 510
+ * At the ROOT70 pixel clock display_clock.cpp produces (VIDEO_PLL 649.5 MHz /
+ * 23 = 28,239,130 Hz) that is 28,239,130 / (913 * 510) = 60.65 Hz.
+ *
+ * WHY NOT the mainline-Linux modeline (HFP 1 / HSW 2 / HBP 46, htotal 849)
+ * this file used through Task 10: it is arithmetically UNUSABLE through this
+ * SoC's DSI host.  DSI_SetDpiConfig() converts each horizontal blanking period
+ * to DSI bytes and subtracts that period's packet overhead (HFP 12 B, HBP
+ * 10 B, HSA 10 B -- fsl_mipi_dsi.c); a 1-pixel front porch cannot carry 12
+ * bytes at ANY legal bit rate (it would need a 2.49 GHz bit clock against a
+ * 1.5 GHz VCO ceiling).  The mainline numbers are what the Raspberry Pi's own
+ * VC4 DSI host emits and are not representable here, so the whole pipeline
+ * (this file, display_clock.cpp's ROOT70, mipi_dsi.cpp's DPI blanking) is
+ * aligned on NXP's longer-blanking modeline instead -- the one NXP validated
+ * against this panel on this SoC.  See the "DPI H-TIMING" block in
+ * mipi_dsi.cpp for the full arithmetic.
+ *
+ * Signal polarity: DEMO_LCDIF_POL_FLAGS (display_support.c, the
+ * DEMO_DISPLAY_CONTROLLER_LCDIFV2 branch) is
+ *   kLCDIFV2_DataEnableActiveHigh | kLCDIFV2_VsyncActiveLow |
+ *   kLCDIFV2_HsyncActiveLow | kLCDIFV2_DriveDataOnFallingClkEdge
+ * whose enumerators are (fsl_lcdifv2.h _lcdifv2_polarity_flags)
+ * 0 / CTRL_INV_VS / CTRL_INV_HS / CTRL_INV_PXCK -- i.e. CTRL bits 1, 0 and 3
+ * (LCDIFV2_CTRL_INV_VS / _INV_HS / _INV_PXCK in imxrt1176.h).  The two sync
+ * bits are not optional: the DSI host is configured kDSI_DpiVsyncActiveLow |
+ * kDSI_DpiHsyncActiveLow (mipi_dsi.cpp), so leaving LCDIFv2 at its all-clear
+ * ACTIVE-HIGH default -- which is what this file did through Task 10 -- feeds
+ * the DSI inverted sync.  INV_PXCK comes from the same validated constant and
+ * fixes which clock edge the DPI path samples LCDIFv2's data on; it has no DSI
+ * -side counterpart to cross-check, so it is transcribed, not derived.
  *
  * HW-to-confirm at Task 14: the Task-7 QEMU LCDIFv2 model
  * (qemu2/hw/display/imxrt_lcdifv2.c) is a plain RW register file + SDRAM
- * scanout -- it does not check DISP_SIZE/HSYN_PARA/VSYN_PARA against any
- * real timing, so these values are unverified until they reach the real
- * TC358762/panel. Signal polarity (HSYNC/VSYNC/DE active-high, sample on the
- * rising pixel clock edge, no output negation -- CTRL left at its default
- * all-clear state, matching the SDK's LCDIFV2_DisplayGetDefaultConfig(),
- * whose ActiveHigh and RisingClkEdge enumerators are all 0) is likewise
- * HW-to-confirm; the RPi panel/TC358762's actual required polarity may
- * differ.
+ * scanout -- it does not check DISP_SIZE/HSYN_PARA/VSYN_PARA/CTRL against any
+ * real timing, so the modeline, the 60.65 Hz refresh and the polarity above
+ * are all unverified until they reach the real TC358762/panel.
  * =============================================================================
  */
 #include "lcdifv2.h"
@@ -61,13 +82,26 @@ constexpr uint32_t PANEL_HEIGHT = 480u;
 constexpr uint32_t PITCH_BYTES  = PANEL_WIDTH * 2u;                    // RGB565, tightly packed = 1600
 constexpr size_t   FB_BYTES     = (size_t)PANEL_WIDTH * PANEL_HEIGHT * 2u; // 768,000
 
-// Panel timing (RPi 7" v1.1) -- see the file header above for the modeline ->
-// FP/PW/BP derivation.
-constexpr uint32_t HFP = 1u, HSW = 2u, HBP = 46u;  // htotal 800+1+2+46 = 849
-constexpr uint32_t VFP = 7u, VSW = 2u, VBP = 21u;  // vtotal 480+7+2+21 = 510
+// Panel timing (RPi 7" v1.1) -- NXP's validated RPi-7" modeline
+// (display_support.c DEMO_HFP/HSW/HBP + DEMO_VFP/VSW/VBP for
+// DEMO_PANEL_RASPI_7INCH).  See the file header for why the mainline-Linux
+// modeline this file used through Task 10 is unusable through the DSI host.
+constexpr uint32_t HFP = 70u, HSW = 20u, HBP = 23u;  // htotal 800+70+20+23 = 913
+constexpr uint32_t VFP = 7u,  VSW = 2u,  VBP = 21u;  // vtotal 480+ 7+ 2+21 = 510
 
 // Line order RGB (kLCDIFV2_LineOrderRGB in the SDK enum) = field value 0.
 constexpr uint32_t LINE_ORDER_RGB = 0u;
+
+// Signal polarity -- DEMO_LCDIF_POL_FLAGS (display_support.c) expanded through
+// fsl_lcdifv2.h's _lcdifv2_polarity_flags enumerators (see the file header):
+//   kLCDIFV2_DataEnableActiveHigh      = 0
+//   kLCDIFV2_VsyncActiveLow            = LCDIFV2_CTRL_INV_VS   (bit 1)
+//   kLCDIFV2_HsyncActiveLow            = LCDIFV2_CTRL_INV_HS   (bit 0)
+//   kLCDIFV2_DriveDataOnFallingClkEdge = LCDIFV2_CTRL_INV_PXCK (bit 3)
+// The two sync bits are what make LCDIFv2 agree with the DSI host's
+// kDSI_Dpi{V,H}syncActiveLow config (mipi_dsi.cpp).
+constexpr uint32_t CTRL_POLARITY = LCDIFV2_CTRL_INV_VS | LCDIFV2_CTRL_INV_HS |
+                                   LCDIFV2_CTRL_INV_PXCK;
 }  // namespace
 
 bool lcdifv2Begin(uint16_t **fb) {
@@ -97,20 +131,23 @@ bool lcdifv2Begin(uint16_t **fb) {
   const uint32_t disp_size = LCDIFV2_DISP_SIZE_DELTA_X(PANEL_WIDTH) |
                              LCDIFV2_DISP_SIZE_DELTA_Y(PANEL_HEIGHT);
   LCDIFV2_DISP_SIZE = disp_size;
-  LCDIFV2_HSYN_PARA = LCDIFV2_HSYN_PARA_FP_H(HFP) |
-                      LCDIFV2_HSYN_PARA_PW_H(HSW) |
-                      LCDIFV2_HSYN_PARA_BP_H(HBP);
-  LCDIFV2_VSYN_PARA = LCDIFV2_VSYN_PARA_FP_V(VFP) |
-                      LCDIFV2_VSYN_PARA_PW_V(VSW) |
-                      LCDIFV2_VSYN_PARA_BP_V(VBP);
+  const uint32_t hsyn_para = LCDIFV2_HSYN_PARA_FP_H(HFP) |
+                             LCDIFV2_HSYN_PARA_PW_H(HSW) |
+                             LCDIFV2_HSYN_PARA_BP_H(HBP);
+  LCDIFV2_HSYN_PARA = hsyn_para;
+  const uint32_t vsyn_para = LCDIFV2_VSYN_PARA_FP_V(VFP) |
+                             LCDIFV2_VSYN_PARA_PW_V(VSW) |
+                             LCDIFV2_VSYN_PARA_BP_V(VBP);
+  LCDIFV2_VSYN_PARA = vsyn_para;
   // Line order only; background color and DISP_MODE stay at their POR
   // default (0) -- unused with one opaque full-screen layer. DISP_ON is set
   // later, once layer 0 is fully configured (mirrors EnableDisplay() being
   // called last).
   LCDIFV2_DISP_PARA = LCDIFV2_DISP_PARA_LINE_PATTERN(LINE_ORDER_RGB);
-  // Default signal polarity (all bits clear) -- see the file header's
-  // HW-to-confirm note.
-  LCDIFV2_CTRL = 0;
+  // Signal polarity (mirrors LCDIFV2_SetDisplayConfig()'s CTRL write of
+  // config->polarityFlags).  Every other CTRL bit stays clear, so a plain
+  // assignment is the whole polarity config -- see CTRL_POLARITY above.
+  LCDIFV2_CTRL = CTRL_POLARITY;
 
   // === Layer 0: WIDTH/HEIGHT, PITCH, buffer ADDR ==============================
   // Mirrors LCDIFV2_SetLayerSize() + _SetLayerBufferConfig()'s stride write +
@@ -170,7 +207,10 @@ bool lcdifv2Begin(uint16_t **fb) {
          (LCDIFV2_CTRLDESCL3(0) == descl3) &&
          (LCDIFV2_CTRLDESCL4(0) == descl4) &&
          ((LCDIFV2_CTRLDESCL5(0) & ~LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN) == descl5_cfg) &&
-         (LCDIFV2_DISP_SIZE    == disp_size);
+         (LCDIFV2_DISP_SIZE    == disp_size) &&
+         (LCDIFV2_HSYN_PARA    == hsyn_para) &&
+         (LCDIFV2_VSYN_PARA    == vsyn_para) &&
+         (LCDIFV2_CTRL         == CTRL_POLARITY);
 }
 
 #endif

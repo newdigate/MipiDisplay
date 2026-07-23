@@ -24,7 +24,7 @@
  * ANADIG model reports PLL_VIDEO STABLE unconditionally and its CCM roots are a
  * plain read/write register file, so the gate proves the bring-up SEQUENCE is
  * well-formed (enable -> poll STABLE -> configure roots/LPCGs, no fault), NOT
- * the real ~25.98 MHz pixel / D-PHY reference output frequencies.
+ * the real ~28.24 MHz pixel / 24 MHz D-PHY reference output frequencies.
  */
 #pragma once
 #include <Arduino.h>
