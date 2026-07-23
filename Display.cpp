@@ -5,6 +5,7 @@
 #include "Display.h"
 #include "rpi_attiny.h"
 #include "display_clock.h"
+#include "lcdifv2.h"
 #if defined(__IMXRT1176__)
 DisplayClass Display;
 bool DisplayClass::begin() {
@@ -17,7 +18,13 @@ bool DisplayClass::begin() {
   _pll_ok = displayClockInit();
   if (!_pll_ok) return false;     // fail-fast: no point configuring LCDIFv2/DSI without clocks
 
-  return false;          // overall: still false — later stages (Task 8+) not implemented yet
+  // Task 8: LCDIFv2 framebuffer (SDRAM) + panel-timing/layer-0 scanout
+  // bring-up. _fb is populated here so fillScreen() (Task 13) and the
+  // framebuffer() debug accessor have something to paint/inspect.
+  _lcdif_ok = lcdifv2Begin(&_fb);
+  if (!_lcdif_ok) return false;   // fail-fast: no point starting DSI without a scanned-out layer
+
+  return false;          // overall: still false — later stages (Task 10+) not implemented yet
 }
 void DisplayClass::fillScreen(uint16_t) {}            // stub — Task 13
 #endif
