@@ -98,12 +98,12 @@ namespace {
 constexpr uint32_t ROOT_MUX_SHIFT = 8u;
 constexpr uint32_t ROOT_DIV_MASK  = 0xFFu;
 constexpr uint32_t root_ctrl(uint32_t mux, uint32_t divide) {
-    return (mux << ROOT_MUX_SHIFT) | ((divide - 1u) & ROOT_DIV_MASK);
+  return (mux << ROOT_MUX_SHIFT) | ((divide - 1u) & ROOT_DIV_MASK);
 }
 // Decode the divider back out of an encoded CONTROL word -- used only by the
 // static_asserts below, which check the round trip.
 constexpr uint32_t root_ctrl_divide(uint32_t ctrl) {
-    return (ctrl & ROOT_DIV_MASK) + 1u;
+  return (ctrl & ROOT_DIV_MASK) + 1u;
 }
 constexpr uint32_t ROOT70_LCDIFV2_VAL =
     root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, DISPLAY_ROOT70_LCDIFV2_DIV);
@@ -166,9 +166,11 @@ bool displayClockInit() {
   ANADIG_PLL_VIDEO_CTRL &= ~ANADIG_PLL_VIDEO_CTRL_GATE;
 
   // === CCM clock roots: LCDIFv2 pixel + MIPI D-PHY ref + MIPI escape ======
-  // All three muxed to VIDEO_PLL (mux = 7).  Read each back to confirm the
-  // CCM accepted the config -- these roots are the register file the LCDIFv2
-  // and MIPI-DSI drivers (Tasks 8/10) will rely on.
+  // ROOT70 and ROOT72 are muxed to VIDEO_PLL (mux = 7); ROOT71 to OSC_24M
+  // (mux = 1), because the D-PHY PLL reference must not carry VIDEO_PLL's
+  // fractional-N jitter -- see (**) in the FREQUENCY PLAN block above.  Read
+  // each back to confirm the CCM accepted the config -- these roots are the
+  // register file the LCDIFv2 and MIPI-DSI drivers (Tasks 8/10) will rely on.
   CCM_CLOCK_ROOT70_CONTROL = ROOT70_LCDIFV2_VAL;
   CCM_CLOCK_ROOT71_CONTROL = ROOT71_MIPI_REF_VAL;
   CCM_CLOCK_ROOT72_CONTROL = ROOT72_MIPI_ESC_VAL;

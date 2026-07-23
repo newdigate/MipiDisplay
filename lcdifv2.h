@@ -18,18 +18,33 @@
  *       LCDIFV2_SetLayerSize() / LCDIFV2_SetLayerBufferConfig() /
  *       LCDIFV2_SetLayerBufferAddr() / LCDIFV2_EnableLayer() /
  *       LCDIFV2_TriggerLayerShadowLoad() / LCDIFV2_EnableDisplay()
- *   - Panel timing (RPi 7" v1.1): the mainline-Linux modeline, also
- *     transcribed in the design spec sec 3 -- 800x480 active, htotal 849
- *     (hsync_start 801, hsync_end 803), vtotal 510 (vsync_start 487,
- *     vsync_end 489).
+ *   - Panel timing (RPi 7" v1.1): NOT spelled out here or in the .cpp -- it
+ *     lives in display_timing.h, the single home shared with mipi_dsi.cpp so
+ *     the LCDIFv2 registers and the DSI DPI blanking cannot drift apart.  It
+ *     is NXP's validated RPi-7" modeline (mcuxsdk-examples
+ *     _boards/evkbmimxrt1170/display_support.c, DEMO_PANEL_RASPI_7INCH):
+ *     800x480 active, HFP 70 / HSW 20 / HBP 23 (htotal 913), VFP 7 / VSW 2 /
+ *     VBP 21 (vtotal 510).
+ *     This SUPERSEDES the mainline-Linux modeline (htotal 849: HFP 1 / HSW 2 /
+ *     HBP 46) that this driver used through Task 10.  That modeline is
+ *     unusable through this SoC's DSI host at any legal bit rate: the host
+ *     subtracts 12 bytes of packet overhead from the front porch, and a
+ *     1-pixel HFP cannot carry them.  See the "DPI H-TIMING" block in
+ *     mipi_dsi.cpp for the arithmetic.
+ *   - Signal polarity: DEMO_LCDIF_POL_FLAGS (same file) -- VSYNC/HSYNC active
+ *     low + drive data on the falling clock edge, which is also what makes
+ *     LCDIFv2 agree with the DSI host's kDSI_Dpi{V,H}syncActiveLow.
  *
  * QEMU vs HW: the Task-7 QEMU LCDIFv2 model (qemu2/hw/display/
  * imxrt_lcdifv2.c) is a plain RW register file that scans layer 0 out of
  * SDRAM whenever it is enabled -- it does not check DISP_SIZE/HSYN_PARA/
- * VSYN_PARA against any real timing. So LCDIFV2_OK (register readback ==
+ * VSYN_PARA/CTRL against any real timing. So LCDIFV2_OK (register readback ==
  * what was written) proves the driver programmed the display controller
- * correctly; the panel timing VALUES themselves are only proven against the
- * real TC358762/panel (Task 14).
+ * correctly; the panel timing and polarity VALUES themselves are only proven
+ * against the real TC358762/panel (Task 14).  display_timing.h and
+ * display_clock.h carry static_asserts for the invariants that CAN be checked
+ * without hardware (htotal/vtotal, register field widths, and that the pixel
+ * clock paints this modeline at ~60 Hz).
  */
 #pragma once
 #include <Arduino.h>

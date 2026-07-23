@@ -248,9 +248,11 @@ constexpr uint32_t CCM_CLOCK_GROUP_CONTROL_OFF          = (1u << 24);
 // comment: "TxClkEsc = 528MHz / 11 / 4 = 16MHz" is stale -- its own code
 // divides by 3, and mipiDsiTxEscClkFreq_Hz = mipiDsiEscClkFreq_Hz / 3
 // immediately below the call confirms 3 is what it means).  Here that gives
-// 46,392,857 / 3 = 15,464,285 Hz, inside the 12-20 MHz TxClkEsc band the same
-// comment quotes.  Task 6 set ROOT71/ROOT72 but NOT this group, so without this
-// write TxClkEsc would be the undivided 46.4 MHz root -- out of spec on HW.
+// 47,892,857 / 3 = 15,964,285 Hz -- essentially the SDK's nominal 16 MHz, and
+// inside the 12-20 MHz TxClkEsc band the same comment quotes (the static_assert
+// beside DSI_TX_ESC_CLK_HZ above enforces the band).  Task 6 set ROOT71/ROOT72
+// but NOT this group, so without this write TxClkEsc would be the undivided
+// ~47.9 MHz root -- far out of spec on HW.
 constexpr uint32_t MIPI_DSI_GROUP_RESET_DIV = 2u;
 constexpr uint32_t MIPI_DSI_GROUP_DIV0      = 2u;
 
