@@ -24,6 +24,7 @@ constexpr uint8_t REG_ID           = 0xFC;
 constexpr uint8_t REG_POWERON      = 0x01;
 constexpr uint8_t REG_BRIGHTNESS   = 0x86;
 constexpr uint8_t ID_VALUE         = 0xDE;
+constexpr uint8_t POWERON_ON       = 1;
 constexpr uint8_t BRIGHTNESS_FULL  = 0xFF;
 constexpr uint32_t POWERON_SETTLE_MS = 100; // panel-power settle before backlight
 }  // namespace
@@ -32,9 +33,13 @@ bool attinyBegin() {
   Wire.begin();
 
   // Identity check: set the register pointer to REG_ID, then read it back.
+  // endTransmission() is checked on every transaction below (not just this
+  // one) -- a NAK'd write must not be reported as success: the spec's #1
+  // failure mode is a "successful" begin() that never actually powered the
+  // panel.
   Wire.beginTransmission(ATTINY_ADDR);
   Wire.write(REG_ID);
-  Wire.endTransmission(false);   // repeated-START, keep the bus for the read
+  if (Wire.endTransmission(false) != 0) return false;  // repeated-START, keep the bus for the read
   if (Wire.requestFrom(ATTINY_ADDR, (uint8_t)1) != 1) return false;
   uint8_t id = Wire.read();
   if (id != ID_VALUE) return false;
@@ -42,8 +47,8 @@ bool attinyBegin() {
   // Power the panel on.
   Wire.beginTransmission(ATTINY_ADDR);
   Wire.write(REG_POWERON);
-  Wire.write((uint8_t)1);
-  Wire.endTransmission();
+  Wire.write(POWERON_ON);
+  if (Wire.endTransmission() != 0) return false;
 
   delay(POWERON_SETTLE_MS);
 
@@ -51,7 +56,7 @@ bool attinyBegin() {
   Wire.beginTransmission(ATTINY_ADDR);
   Wire.write(REG_BRIGHTNESS);
   Wire.write(BRIGHTNESS_FULL);
-  Wire.endTransmission();
+  if (Wire.endTransmission() != 0) return false;
 
   return true;
 }

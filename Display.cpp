@@ -8,7 +8,8 @@
 DisplayClass Display;
 bool DisplayClass::begin() {
   _attiny_ok = attinyBegin();
-  if (!_attiny_ok) return false;
+  if (!_attiny_ok) return false;  // fail-fast: also short-circuits the PLL/LCDIFv2/DSI/bridge
+                                   // stages Task 6+ adds below once they exist
   return false;          // overall: still false — later stages (Task 6+) not implemented yet
 }
 void DisplayClass::fillScreen(uint16_t) {}            // stub — Task 13
