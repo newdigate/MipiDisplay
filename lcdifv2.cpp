@@ -91,8 +91,12 @@ bool lcdifv2Begin(uint16_t **fb) {
   LCDIFV2_CTRL = 0;
 
   // === LCDIFV2_SetDisplayConfig(): panel size + H/V sync timing ==============
-  LCDIFV2_DISP_SIZE = LCDIFV2_DISP_SIZE_DELTA_X(PANEL_WIDTH) |
-                      LCDIFV2_DISP_SIZE_DELTA_Y(PANEL_HEIGHT);
+  // Hoisted into a local BEFORE the write (matches display_clock.cpp's
+  // ROOT70_LCDIFV2_VAL-style pattern) so the write and the readback verify
+  // below read from the same single source of truth -- they cannot drift.
+  const uint32_t disp_size = LCDIFV2_DISP_SIZE_DELTA_X(PANEL_WIDTH) |
+                             LCDIFV2_DISP_SIZE_DELTA_Y(PANEL_HEIGHT);
+  LCDIFV2_DISP_SIZE = disp_size;
   LCDIFV2_HSYN_PARA = LCDIFV2_HSYN_PARA_FP_H(HFP) |
                       LCDIFV2_HSYN_PARA_PW_H(HSW) |
                       LCDIFV2_HSYN_PARA_BP_H(HBP);
@@ -111,26 +115,42 @@ bool lcdifv2Begin(uint16_t **fb) {
   // === Layer 0: WIDTH/HEIGHT, PITCH, buffer ADDR ==============================
   // Mirrors LCDIFV2_SetLayerSize() + _SetLayerBufferConfig()'s stride write +
   // _SetLayerBufferAddr(). Position (CTRLDESCL2, POSX/POSY) is left at its
-  // POR default 0/0 -- the only layer, full-screen, no offset.
-  LCDIFV2_CTRLDESCL1(0) = LCDIFV2_CTRLDESCL1_WIDTH(PANEL_WIDTH) |
+  // POR default 0/0 -- the only layer, full-screen, no offset. Each written
+  // value is hoisted into a local first, same single-source-of-truth pattern
+  // as disp_size above.
+  const uint32_t descl1 = LCDIFV2_CTRLDESCL1_WIDTH(PANEL_WIDTH) |
                           LCDIFV2_CTRLDESCL1_HEIGHT(PANEL_HEIGHT);
-  LCDIFV2_CTRLDESCL3(0) = LCDIFV2_CTRLDESCL3_PITCH(PITCH_BYTES);
+  LCDIFV2_CTRLDESCL1(0) = descl1;
+  const uint32_t descl3 = LCDIFV2_CTRLDESCL3_PITCH(PITCH_BYTES);
+  LCDIFV2_CTRLDESCL3(0) = descl3;
   // SDK's LCDIFV2_SetLayerBufferAddr() passes the address through
   // LCDIFV2_ADDR_CPU_2_IP(), which resolves to a plain passthrough on parts
   // without a registered Local/DMA address-alias table (fsl_lcdifv2.h) --
   // true here (flat 32-bit physical map) and already what the Task-7 probe
   // validated, so no transform is needed.
-  LCDIFV2_CTRLDESCL4(0) = (uint32_t)buf;
+  const uint32_t descl4 = (uint32_t)buf;
+  LCDIFV2_CTRLDESCL4(0) = descl4;
 
   // RGB565 format + enable the layer DMA (mirrors SetLayerBufferConfig's BPP
   // field + EnableLayer(), condensed into one write since CTRLDESCL5 starts
-  // at 0 and v1 uses neither blend nor safety-check bits).
-  LCDIFV2_CTRLDESCL5(0) = LCDIFV2_CTRLDESCL5_BPP(LCDIFV2_CTRLDESCL5_BPP_RGB565) |
-                          LCDIFV2_CTRLDESCL5_EN;
+  // at 0 and v1 uses neither blend nor safety-check bits). This is the
+  // *persistent* layer-0 config -- SHADOW_LOAD_EN is deliberately NOT folded
+  // in here; see below.
+  const uint32_t descl5_cfg = LCDIFV2_CTRLDESCL5_BPP(LCDIFV2_CTRLDESCL5_BPP_RGB565) |
+                              LCDIFV2_CTRLDESCL5_EN;
+  LCDIFV2_CTRLDESCL5(0) = descl5_cfg;
   // Trigger the shadow load LAST, once the descriptor is fully programmed
   // (mirrors TriggerLayerShadowLoad(): on real HW this is what pushes the
   // shadowed WIDTH/HEIGHT/PITCH/ADDR/BPP into the active registers used by
-  // the scanout DMA, at the next VSYNC).
+  // the scanout DMA, at the next VSYNC). Per the i.MX RT1170 RM (ch.48,
+  // sec 48.6.1.16.4, CTRLDESCL5 bit 30): "Hardware will automatically clear
+  // this bit, when the shadow registers are loaded to the active control
+  // registers" -- i.e. SHADOW_LOAD_EN is a one-shot trigger, not persisted
+  // config, so it is excluded from descl5_cfg and masked out of the
+  // readback verify below (a naive == compare could spuriously fail on real
+  // HW depending on VSYNC timing; QEMU's model stores it as plain RW and
+  // never clears it, which is exactly the kind of HW-only failure mode this
+  // avoids).
   LCDIFV2_CTRLDESCL5(0) |= LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN;
 
   // Turn the display on (mirrors EnableDisplay(true), called after the
@@ -139,25 +159,18 @@ bool lcdifv2Begin(uint16_t **fb) {
 
   // === Verify by register readback ============================================
   // LCDIFV2_OK is "the driver programmed the registers correctly" -- proven
-  // by reading every register just written back and comparing, NOT a pixel
-  // checksum (that needs a painted framebuffer + a live scanout path, which
-  // is Task 13). See lcdifv2.h / the file header above for what QEMU's
-  // plain-RW-register model does and does not prove.
-  const uint32_t expect_descl1 = LCDIFV2_CTRLDESCL1_WIDTH(PANEL_WIDTH) |
-                                 LCDIFV2_CTRLDESCL1_HEIGHT(PANEL_HEIGHT);
-  const uint32_t expect_descl3 = LCDIFV2_CTRLDESCL3_PITCH(PITCH_BYTES);
-  const uint32_t expect_descl4 = (uint32_t)buf;
-  const uint32_t expect_descl5 = LCDIFV2_CTRLDESCL5_BPP(LCDIFV2_CTRLDESCL5_BPP_RGB565) |
-                                 LCDIFV2_CTRLDESCL5_EN |
-                                 LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN;
-  const uint32_t expect_disp_size = LCDIFV2_DISP_SIZE_DELTA_X(PANEL_WIDTH) |
-                                    LCDIFV2_DISP_SIZE_DELTA_Y(PANEL_HEIGHT);
-
-  return (LCDIFV2_CTRLDESCL1(0) == expect_descl1) &&
-         (LCDIFV2_CTRLDESCL3(0) == expect_descl3) &&
-         (LCDIFV2_CTRLDESCL4(0) == expect_descl4) &&
-         (LCDIFV2_CTRLDESCL5(0) == expect_descl5) &&
-         (LCDIFV2_DISP_SIZE    == expect_disp_size);
+  // by reading every register just written back and comparing against the
+  // SAME locals used for the writes above (not a second, independently
+  // spelled-out expectation -- that duplication is exactly what convention
+  // #2 exists to prevent), NOT a pixel checksum (that needs a painted
+  // framebuffer + a live scanout path, which is Task 13). See lcdifv2.h /
+  // the file header above for what QEMU's plain-RW-register model does and
+  // does not prove.
+  return (LCDIFV2_CTRLDESCL1(0) == descl1) &&
+         (LCDIFV2_CTRLDESCL3(0) == descl3) &&
+         (LCDIFV2_CTRLDESCL4(0) == descl4) &&
+         ((LCDIFV2_CTRLDESCL5(0) & ~LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN) == descl5_cfg) &&
+         (LCDIFV2_DISP_SIZE    == disp_size);
 }
 
 #endif

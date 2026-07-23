@@ -11,7 +11,7 @@ DisplayClass Display;
 bool DisplayClass::begin() {
   _attiny_ok = attinyBegin();
   if (!_attiny_ok) return false;  // fail-fast: also short-circuits the PLL/LCDIFv2/DSI/bridge
-                                   // stages below (and Task 8+ adds once they exist)
+                                   // stages below (and Task 10+ adds once they exist)
 
   // Task 6: VIDEO_PLL + LCDIFv2/MIPI clock-root bring-up. Feeds both the
   // LCDIFv2 (Task 8) and the MIPI-DSI host (Task 10).
