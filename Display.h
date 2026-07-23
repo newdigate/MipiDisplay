@@ -25,7 +25,13 @@ public:
   bool bridgeOk() const { return _bridge_ok; }
 private:
   uint16_t *_fb = nullptr;
-  bool _attiny_ok=false,_pll_ok=false,_lcdif_ok=false,_dsi_ok=false,_bridge_ok=false;
+  bool _attiny_ok = false;
+  bool _pll_ok = false;
+  bool _lcdif_ok = false;
+  bool _dsi_ok = false;
+  bool _bridge_ok = false;
 };
 extern DisplayClass Display;
+#else
+#error "The RPiDisplay library targets the i.MX RT1176 (__IMXRT1176__)"
 #endif
