@@ -7,12 +7,13 @@
 #include "display_clock.h"
 #include "lcdifv2.h"
 #include "mipi_dsi.h"
+#include "tc358762.h"
 #if defined(__IMXRT1176__)
 DisplayClass Display;
 bool DisplayClass::begin() {
   _attiny_ok = attinyBegin();
   if (!_attiny_ok) return false;  // fail-fast: also short-circuits the PLL/LCDIFv2/DSI/bridge
-                                   // stages below (and Task 12+ adds once they exist)
+                                   // stages below
 
   // Task 6: VIDEO_PLL + LCDIFv2/MIPI clock-root bring-up. Feeds both the
   // LCDIFv2 (Task 8) and the MIPI-DSI host (Task 10).
@@ -29,9 +30,16 @@ bool DisplayClass::begin() {
   // D-PHY PLL/timing/power-up (bounded lock poll), DPI video-mode config.
   // Runs AFTER lcdifv2Begin(): LCDIFv2 is the DPI source this host packetises.
   _dsi_ok = mipiDsiBegin();
-  if (!_dsi_ok) return false;     // fail-fast: no link for the bridge (Task 12) to talk over
+  if (!_dsi_ok) return false;     // fail-fast: no link for the bridge to talk over
 
-  return false;          // overall: still false — later stages (Task 12+) not implemented yet
+  // Task 12: TC358762 DSI->DPI bridge on the panel board. Configured in-band
+  // over the DSI link (generic long writes), so it MUST come last: the bridge
+  // has no registers in the SoC map and nothing to listen with until the host
+  // above is up.
+  _bridge_ok = tc358762Init();
+  if (!_bridge_ok) return false;
+
+  return true;           // every stage up: ATtiny -> clocks -> LCDIFv2 -> DSI host -> bridge
 }
 void DisplayClass::fillScreen(uint16_t) {}            // stub — Task 13
 #endif
