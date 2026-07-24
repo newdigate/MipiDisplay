@@ -25,6 +25,10 @@ bool DisplayClass::begin() {
   // Task 8: LCDIFv2 framebuffer (SDRAM) + panel-timing/layer-0 scanout
   // bring-up. _fb is populated here so fillScreen() (Task 13) and the
   // framebuffer() debug accessor have something to paint/inspect.
+  // ORDER (Task 14 HW-found): the LCDIFv2 scanout must be RUNNING (providing DPI
+  // video) before the bridge is configured -- the RPi panel gates its backlight
+  // on receiving valid video sync, and starting the bridge with no video left
+  // the panel dark.  So LCDIFv2 first, then DSI host, then the bridge.
   _lcdif_ok = lcdifv2Begin(&_fb);
   if (!_lcdif_ok) return false;   // fail-fast: no point starting DSI without a scanned-out layer
 

@@ -131,10 +131,12 @@
  *    two blocks at least AGREE -- but only the board can say whether the pair
  *    of them is right.
  * 4. Everything the QEMU model cannot see: the D-PHY actually locking, at what
- *    bit rate, whether the escape/reference clocks are legal, and whether the
- *    PGMC power-domain handshake completes (the model is a plain RW register
- *    file; the RM's BPC_FLAG / PSW acknowledge path is not polled here because
- *    BOARD_InitDisplayInterface() does not poll it either).
+ *    bit rate, and whether the escape/reference clocks are legal.  (Task 14 HW
+ *    result: the D-PHY DOES lock at 744 MHz.  The PGMC MIPI power-on is only
+ *    WRITTEN, never read back -- its PSW_ON_SOFT/ISO_OFF_SOFT are write-only
+ *    self-clearing trigger bits that read 0 on silicon, so verifying them was a
+ *    false check; see the return statement.  The D-PHY lock is what proves the
+ *    domain came up.)
  * =============================================================================
  */
 #include "mipi_dsi.h"
@@ -699,7 +701,14 @@ bool mipiDsiBegin() {
          ((gpr62_after & ~GPR62_DSI_ALL_RESET_N) ==
           (gpr62_before & ~GPR62_DSI_ALL_RESET_N)) &&
          ((VIDEO_MUX_VID_MUX_CTRL & VIDEO_MUX_VID_MUX_CTRL_MIPI_DSI_SEL) != 0u) &&
-         ((PGMC_BPC4_BPC_POWER_CTRL & PGMC_MIPI_POWER_ON) == PGMC_MIPI_POWER_ON) &&
+         // The PGMC_BPC4 MIPI power-on is WRITTEN in phase 1 but is NOT verified
+         // by read-back: PSW_ON_SOFT/ISO_OFF_SOFT are WRITE-ONLY self-clearing
+         // trigger bits (RM 20.6.1.4's diagram shows the SOFT fields only in the
+         // W row), so BPC_POWER_CTRL always reads 0 on silicon.  Reading them
+         // back was a false check that only passed against QEMU's old plain-RW
+         // PGMC model (HW-found Task 14; the model now drops them too).
+         // dphy_locked above already proves the MIPI domain is powered -- a PLL
+         // cannot lock in an unpowered/isolated domain.
          ((DSI_DPHY_PD_PLL & 1u) == 0u) &&
          ((DSI_DPHY_PD_TX  & 1u) == 0u) &&
          (DSI_DPHY_CN == dphy_cn) &&

@@ -30,11 +30,13 @@
  *       BOARD_InitLcdifClock() / BOARD_InitMipiDsiClock() (DEMO_PANEL_RASPI_7INCH)
  *       mcuxsdk .../fsl_clock.h kCLOCK_{LCDIFV2,MIPI_REF,MIPI_ESC}_ClockRoot_Mux*
  *
- * The frequency values are a HW-to-confirm starting point (Task 14).  QEMU's
- * ANADIG model reports PLL_VIDEO STABLE unconditionally and its CCM roots are a
- * plain read/write register file, so the gate proves the bring-up SEQUENCE is
- * well-formed (enable -> poll STABLE -> configure roots/LPCGs, no fault), NOT
- * the real 27.9375 MHz pixel / 24 MHz D-PHY reference output frequencies.
+ * The frequency values are a HW-to-confirm starting point (Task 14 confirmed
+ * the LOCK; the exact output frequencies remain panel-confirmed).  QEMU's
+ * ANADIG model gates PLL_VIDEO STABLE on the AI-protocol POWER_UP (a
+ * direct-register bring-up never locks, matching silicon) and its CCM roots are
+ * a plain read/write register file, so the gate proves the bring-up SEQUENCE is
+ * well-formed (LDO + AI configure -> poll STABLE -> configure roots/LPCGs, no
+ * fault), NOT the real 27.9375 MHz pixel / 24 MHz D-PHY reference frequencies.
  */
 #pragma once
 #include <Arduino.h>
@@ -134,11 +136,11 @@ static_assert(DISPLAY_ROOT70_LCDIFV2_DIV >= 1u && DISPLAY_ROOT70_LCDIFV2_DIV <= 
 static_assert(DISPLAY_REFRESH_MILLIHZ >= 55000u && DISPLAY_REFRESH_MILLIHZ <= 65000u,
               "pixel clock / (PANEL_HTOTAL * PANEL_VTOTAL) must land near 60 Hz");
 
-// Bring up VIDEO_PLL (direct-register mode) + the LCDIFv2/MIPI clock roots and
+// Bring up VIDEO_PLL (ANATOP AI protocol) + the LCDIFv2/MIPI clock roots and
 // ungate LPCG130/131.  Returns true iff the PLL reported STABLE within the spin
-// cap AND every clock root read back the value we wrote.  On the QEMU model
-// (which stubs the clock tree) this proves the sequence; the real PLL lock and
-// output frequencies are confirmed on silicon at Task 14.
+// cap AND every clock root read back the value we wrote.  The AI-protocol lock
+// is HW-verified at Task 14 (the direct-register path it replaced never locked
+// on silicon); the real output frequencies stay panel-confirmed.
 bool displayClockInit();
 
 #else

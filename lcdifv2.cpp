@@ -107,10 +107,26 @@ bool lcdifv2Begin(uint16_t **fb) {
   // must NOT land in OCRAM/DTCM. Not zeroed/painted here: Task 8 only proves
   // the LCDIFv2 registers are programmed correctly (register readback,
   // below) -- pixel content is Task 13's job (fillScreen(), via PXP).
-  uint16_t *buf = (uint16_t *)extmem_malloc(PANEL_FB_BYTES);
-  if (!buf) return false;
+  //
+  // ALIGNMENT (Task 14 HW-found): extmem_malloc only 4-byte-aligns (it returned
+  // 0x8000000C), and a base that unaligned makes the LCDIFv2's AXI burst fetch
+  // straddle boundaries -- the display FIFO underran (INT_STATUS_D0[UNDERRUN])
+  // and the panel showed white.  The scanout base must be 64-byte aligned, so
+  // over-allocate a cache line and round up.  (PXP writes and FB_SUM use the
+  // SAME aligned pointer, so nothing downstream sees the padding.)
+  constexpr uint32_t FB_ALIGN = 64u;
+  uint8_t *raw = (uint8_t *)extmem_malloc(PANEL_FB_BYTES + FB_ALIGN);
+  if (!raw) return false;
+  uint16_t *buf =
+      (uint16_t *)(((uintptr_t)raw + (FB_ALIGN - 1u)) & ~(uintptr_t)(FB_ALIGN - 1u));
   *fb = buf;   // stored even if the register verify below fails -- see the
                // header comment (no-rollback, matches attinyBegin()).
+  // NOTE (Task 14): setting the LCDIFv2 NIC-301 AXI QoS to max (GPV0 0x41045100
+  // /104) did NOT clear the display-FIFO underrun that leaves the panel white,
+  // so it is NOT done here -- the underrun is a deeper SEMC read-latency /
+  // bandwidth issue (next session).  It also writes an address the QEMU machine
+  // does not model, which would need adding there first.  See the memory note
+  // rt1176-rpi-display-hw-bringup for the full underrun diagnosis.
 
   // === LCDIFV2_Init(): assert SW_RESET, then release it ======================
   // Mirrors fsl_lcdifv2.c LCDIFV2_ResetRegister()'s CTRL=0x80000000 (peripheral
