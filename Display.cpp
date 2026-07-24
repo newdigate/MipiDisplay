@@ -5,9 +5,11 @@
 #include "Display.h"
 #include "rpi_attiny.h"
 #include "display_clock.h"
+#include "display_timing.h"
 #include "lcdifv2.h"
 #include "mipi_dsi.h"
 #include "tc358762.h"
+#include <PXP.h>
 #if defined(__IMXRT1176__)
 DisplayClass Display;
 bool DisplayClass::begin() {
@@ -41,5 +43,89 @@ bool DisplayClass::begin() {
 
   return true;           // every stage up: ATtiny -> clocks -> LCDIFv2 -> DSI host -> bridge
 }
-void DisplayClass::fillScreen(uint16_t) {}            // stub — Task 13
+namespace {
+// Bound for the scanout wait below.  At the modeline's 59.999 Hz
+// (display_timing.h / display_clock.h) a frame is 16.67 ms and the two edges
+// this waits for are 33.3 ms; 100 ms is ~6 frames of slack, enough to absorb a
+// missed edge without turning a stopped display into a hang.
+constexpr uint32_t FRAME_WAIT_MS = 100u;
+
+// Wait until a whole frame has been scanned out of the framebuffer since the
+// caller last wrote to it.  Returns false on timeout; never blocks unbounded.
+//
+// Polls INT_STATUS_D0[VSYNC] ("VSYNC has started", W1C -- i.MX RT1170 RM rev.5
+// 48.6.1.7) rather than taking IRQ 55, so this needs no ISR and never touches
+// INT_ENABLE_D0 or the NVIC: fillScreen() must not quietly seize an interrupt
+// the application may want to own.  Domain 0 is the CM7's interrupt domain.
+//
+// TWO edges, not one.  The first edge only ends the frame that was already in
+// flight when the fill landed: that frame may have scanned some of its lines
+// from the OLD contents and some from the new.  The frame between the first and
+// second edge is the first one drawn entirely from the filled buffer, so the
+// second edge is the earliest instant at which "the panel has seen these
+// pixels" is actually true.
+//
+// HW-to-confirm (Task 14), two things QEMU cannot settle:
+//  - that the status bit latches with INT_ENABLE_D0 clear.  The RM documents
+//    STATUS and ENABLE as separate registers and never says otherwise, which is
+//    the usual arrangement, but it does not say so in words either.  If silicon
+//    disagrees this returns false rather than hanging, and FRAME_OK in the gate
+//    is what would say so.
+//  - the RATE.  The model sets VSYNC from a free-running 16 ms timer gated on
+//    DISP_ON, so passing here proves the display is enabled and ticking, not
+//    that it ticks at the panel's real 59.999 Hz.
+bool waitScanoutFrame() {
+  const uint32_t start = millis();
+  for (int edge = 0; edge < 2; edge++) {
+    LCDIFV2_INT_STATUS(0) = LCDIFV2_INT_VSYNC;   // W1C: drop any stale latch
+    while (!(LCDIFV2_INT_STATUS(0) & LCDIFV2_INT_VSYNC)) {
+      if ((millis() - start) > FRAME_WAIT_MS) return false;   // bounded
+    }
+  }
+  LCDIFV2_INT_STATUS(0) = LCDIFV2_INT_VSYNC;     // leave the latch as we found it
+  return true;
+}
+}  // namespace
+
+// Paint the whole framebuffer one colour with the PXP 2D engine, then wait for
+// the display to scan it out.
+//
+// Silent on failure by design -- the API is void (spec section 6) and every way
+// this can fail is observable: the framebuffer keeps its old contents (which is
+// what the gate's FB_SUM checksums), PXP.lastError() names a PXP failure, and
+// frameOk() reports the scanout wait.
+void DisplayClass::fillScreen(uint16_t rgb565) {
+  _frame_ok = false;
+  if (!_fb) return;   // begin() never got as far as allocating the framebuffer
+
+  // PXP.begin() is lazy HERE rather than a sixth stage in begin(): begin()'s
+  // stages are exactly the layers between the SoC and the glass, and the PXP is
+  // none of them -- it is a drawing accelerator that happens to be the fastest
+  // way to fill this buffer, and a caller that only brings the panel up should
+  // not have a block it never uses ungated (or have begin() fail because of
+  // one). It is idempotent (`if (_begun) return true;`), so paying it on every
+  // fill costs one already-true branch.
+  if (!PXP.begin()) return;
+
+  // Output surface = the LIVE scanout buffer LCDIFv2 layer 0 reads, described
+  // with the same three numbers lcdifv2Begin() programmed into CTRLDESCL1/3
+  // (display_timing.h is the single home for all of them, so the fill and the
+  // scanout cannot disagree about the geometry). SDRAM is PXP-reachable --
+  // PXPSurface::reachable() lists 0x8000_0000..0x8400_0000, HW-verified by the
+  // PXP gate's SDRAM case.
+  const PXPSurface fb(_fb, PANEL_WIDTH, PANEL_HEIGHT, PXP_RGB565,
+                      PANEL_PITCH_BYTES);
+
+  // PXP.fill() takes a 24-bit RGB888 background which the output stage narrows
+  // back to the surface's RGB565 -- see displayRgb565To888() in Display.h for
+  // why that round trip is exact and why the expansion is shared, not copied.
+  // run() polls STAT[IRQ] under its own bounded timeout.
+  if (PXP.fill(fb, displayRgb565To888(rgb565)) != PXP_OK) return;
+
+  // The PXP writes SDRAM as an AXI bus master and this core runs with the CM7
+  // D-cache OFF (startup.c), so there is nothing to clean or invalidate between
+  // the fill, the scanout DMA and a CPU read-back of the same buffer. Enabling
+  // the D-cache later would make this a three-way coherency problem.
+  _frame_ok = waitScanoutFrame();
+}
 #endif

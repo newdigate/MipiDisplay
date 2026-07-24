@@ -77,11 +77,12 @@
 #if defined(__IMXRT1176__)
 
 namespace {
-// Panel geometry and the modeline come from display_timing.h -- PANEL_WIDTH /
-// PANEL_HEIGHT / PANEL_H{FP,SW,BP} / PANEL_V{FP,SW,BP}.  Only the things that
-// are genuinely LCDIFv2's own are declared here.
-constexpr uint32_t PITCH_BYTES  = PANEL_WIDTH * 2u;                    // RGB565, tightly packed = 1600
-constexpr size_t   FB_BYTES     = (size_t)PANEL_WIDTH * PANEL_HEIGHT * 2u; // 768,000
+// Panel geometry, the modeline and the framebuffer layout all come from
+// display_timing.h -- PANEL_WIDTH / PANEL_HEIGHT / PANEL_H{FP,SW,BP} /
+// PANEL_V{FP,SW,BP} / PANEL_PITCH_BYTES / PANEL_FB_BYTES.  The stride and size
+// used to be local constants here; they moved out when Task 13's PXP fill
+// became a second consumer of the same stride (see display_timing.h).  Only the
+// things that are genuinely LCDIFv2's own are declared here.
 
 // Line order RGB (kLCDIFV2_LineOrderRGB in the SDK enum) = field value 0.
 constexpr uint32_t LINE_ORDER_RGB = 0u;
@@ -106,7 +107,7 @@ bool lcdifv2Begin(uint16_t **fb) {
   // must NOT land in OCRAM/DTCM. Not zeroed/painted here: Task 8 only proves
   // the LCDIFv2 registers are programmed correctly (register readback,
   // below) -- pixel content is Task 13's job (fillScreen(), via PXP).
-  uint16_t *buf = (uint16_t *)extmem_malloc(FB_BYTES);
+  uint16_t *buf = (uint16_t *)extmem_malloc(PANEL_FB_BYTES);
   if (!buf) return false;
   *fb = buf;   // stored even if the register verify below fails -- see the
                // header comment (no-rollback, matches attinyBegin()).
@@ -152,7 +153,7 @@ bool lcdifv2Begin(uint16_t **fb) {
   const uint32_t descl1 = LCDIFV2_CTRLDESCL1_WIDTH(PANEL_WIDTH) |
                           LCDIFV2_CTRLDESCL1_HEIGHT(PANEL_HEIGHT);
   LCDIFV2_CTRLDESCL1(0) = descl1;
-  const uint32_t descl3 = LCDIFV2_CTRLDESCL3_PITCH(PITCH_BYTES);
+  const uint32_t descl3 = LCDIFV2_CTRLDESCL3_PITCH(PANEL_PITCH_BYTES);
   LCDIFV2_CTRLDESCL3(0) = descl3;
   // SDK's LCDIFV2_SetLayerBufferAddr() passes the address through
   // LCDIFV2_ADDR_CPU_2_IP(), which resolves to a plain passthrough on parts

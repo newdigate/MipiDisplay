@@ -49,6 +49,18 @@ constexpr uint32_t PANEL_VBP = 21u;   // DEMO_VBP
 constexpr uint32_t PANEL_HTOTAL = PANEL_WIDTH + PANEL_HFP + PANEL_HSW + PANEL_HBP;
 constexpr uint32_t PANEL_VTOTAL = PANEL_HEIGHT + PANEL_VFP + PANEL_VSW + PANEL_VBP;
 
+// Framebuffer layout.  v1 packs RGB565 tightly, so the pitch is just the active
+// width in bytes -- but, like the modeline above, it is needed in two places
+// that MUST agree: lcdifv2.cpp programs it into CTRLDESCL3[PITCH] (what the
+// scanout DMA strides by) and Display::fillScreen() hands it to the PXP as the
+// output surface's pitch (what the fill strides by).  A disagreement would
+// paint a sheared picture with nothing to catch it -- the QEMU PXP and LCDIFv2
+// models each just believe the pitch they are given -- so it lives here, in the
+// one home both sides already read the geometry from.
+constexpr uint32_t PANEL_BYTES_PER_PIXEL = 2u;   // RGB565 -- v1's only format
+constexpr uint32_t PANEL_PITCH_BYTES = PANEL_WIDTH * PANEL_BYTES_PER_PIXEL;    // 1600
+constexpr uint32_t PANEL_FB_BYTES    = PANEL_PITCH_BYTES * PANEL_HEIGHT;       // 768,000
+
 // --- Compile-time invariants ------------------------------------------------
 // These are the checks that turn a future modeline edit into a BUILD failure
 // rather than a green gate and a dark panel.
@@ -72,6 +84,12 @@ static_assert(PANEL_VFP <= 0xFFu && PANEL_VBP <= 0xFFu,
               "V blanking must fit the DSI DPI VFP/VBP 8-bit registers");
 static_assert(PANEL_HEIGHT <= 0x3FFFu,
               "panel height must fit the DSI DPI VACTIVE 14-bit register");
+
+// The framebuffer stride has to survive two 16-bit fields: LCDIFv2's
+// CTRLDESCL3[PITCH] (mask 0x0000FFFF, imxrt1176.h) and PXPSurface::pitch
+// (uint16_t, PXP.h).  Either would truncate silently.
+static_assert(PANEL_PITCH_BYTES <= 0xFFFFu,
+              "pitch must fit LCDIFV2_CTRLDESCL3[PITCH] and PXPSurface::pitch (both 16-bit)");
 
 #else
 #error "display_timing targets the i.MX RT1176 (__IMXRT1176__)"
