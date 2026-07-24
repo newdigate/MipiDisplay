@@ -3,9 +3,24 @@
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
  *
- * The RPi 7" Touch Display (v1.1) carries an Atmel ATtiny88 on I2C (LPI2C1,
+ * The RPi 7" Touch Display (v1.1) carries an Atmel ATtiny88 on I2C (LPI2C5,
  * device address 0x45) that gates panel power and backlight (and relays
  * touch, which v1 ignores).
+ *
+ * BUS (LPI2C5 / Wire2 -- HW-confirmed, corrects an earlier LPI2C1 assumption):
+ * NXP's board code for this exact board routes the RPi panel/touch I2C to
+ * LPI2C5, NOT the Arduino-header LPI2C1 that the default Wire drives --
+ *   BOARD_MIPI_PANEL_TOUCH_I2C_BASEADDR = LPI2C5
+ *   (~/Development/mcuxsdk-examples/_boards/evkbmimxrt1170/board.h:168).
+ * So the ATtiny (0x45) sits on the one physical LPI2C5 bus alongside the
+ * WM8962 audio codec (0x1A), which this project already drives HW-verified
+ * over Wire2 (Audio/control_wm8962.cpp -- Wire2.begin(); codec.begin(Wire2,
+ * 0x1A)). This driver therefore uses Wire2, the LPI2C5 Wire instance
+ * (declared in Wire's WireIMXRT1176.h, with LPI2C5's pin mux GPIO_LPSR_05/04
+ * + clock handled there), for every transaction. The earlier LPI2C1/Wire
+ * assumption came from this project's design reference doc (not a vendor
+ * source) and was silicon-falsified: on the real EVKB the first flash got no
+ * ACK from 0x45 on LPI2C1 and the gate's first stage failed ATTINY_FAIL.
  *
  * Fact-source (Task 12b correction -- see rpi_attiny.cpp for the register
  * map this produces): transcribed from NXP's own bring-up for this exact
@@ -39,7 +54,8 @@
 #include <Arduino.h>
 #if defined(__IMXRT1176__)
 
-// attinyBegin() - bring up the ATtiny88 over Wire (LPI2C1), following NXP's
+// attinyBegin() - bring up the ATtiny88 over Wire2 (LPI2C5 -- see the BUS note
+// above), following NXP's
 // RPI_Init() sequence: power-cycle the panel (PWRON=0, settle, PWRON=1,
 // settle), poll PORTB (BOUNDED) until it reports readiness, then set the
 // backlight level. Returns true only if every I2C transaction ACKed and the
