@@ -82,7 +82,7 @@ constexpr BridgeWrite INIT_SEQUENCE[] = {
   {0x0204, 0x00000001, 100},  // DSI_STARTDSI         start DSI      + 100 ms
 };
 
-constexpr unsigned INIT_SEQUENCE_LEN =
+constexpr uint32_t INIT_SEQUENCE_LEN =
     sizeof(INIT_SEQUENCE) / sizeof(INIT_SEQUENCE[0]);
 static_assert(INIT_SEQUENCE_LEN == 11,
               "the transcribed fsl_rpi.c sequence is eleven writes");
@@ -90,7 +90,7 @@ static_assert(INIT_SEQUENCE_LEN == 11,
 }  // namespace
 
 bool tc358762Init() {
-  for (unsigned i = 0; i < INIT_SEQUENCE_LEN; i++) {
+  for (uint32_t i = 0; i < INIT_SEQUENCE_LEN; i++) {
     const BridgeWrite &w = INIT_SEQUENCE[i];
     const uint8_t payload[PAYLOAD_BYTES] = {
         (uint8_t)(w.addr & 0xFF),        (uint8_t)(w.addr >> 8),

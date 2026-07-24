@@ -37,7 +37,7 @@ bool DisplayClass::begin() {
   // has no registers in the SoC map and nothing to listen with until the host
   // above is up.
   _bridge_ok = tc358762Init();
-  if (!_bridge_ok) return false;
+  if (!_bridge_ok) return false;  // fail-fast: no point returning true with the bridge unconfigured
 
   return true;           // every stage up: ATtiny -> clocks -> LCDIFv2 -> DSI host -> bridge
 }
