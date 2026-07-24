@@ -58,6 +58,16 @@ constexpr uint32_t FRAME_WAIT_MS = 100u;
 // INT_ENABLE_D0 or the NVIC: fillScreen() must not quietly seize an interrupt
 // the application may want to own.  Domain 0 is the CM7's interrupt domain.
 //
+// It does, however, CONSUME that domain's VSYNC latch: every write below is a
+// W1C that clears the shared bit, so an application ISR on IRQ 55 would lose
+// exactly the events this ate.  Harmless in v1 -- nothing else uses IRQ 55 and
+// this deliberately never enables it -- but a future consumer needs to know.
+// The register map provides a second, independent status/enable pair
+// (INT_STATUS_D1 / INT_ENABLE_D1, offsets 30h/34h) which is the obvious place
+// to move this poll if that isolation is ever wanted -- though the RM only
+// names the two domains, it does not state that an event latches into both, so
+// that would need confirming on silicon first.
+//
 // TWO edges, not one.  The first edge only ends the frame that was already in
 // flight when the fill landed: that frame may have scanned some of its lines
 // from the OLD contents and some from the new.  The frame between the first and
@@ -82,7 +92,9 @@ bool waitScanoutFrame() {
       if ((millis() - start) > FRAME_WAIT_MS) return false;   // bounded
     }
   }
-  LCDIFV2_INT_STATUS(0) = LCDIFV2_INT_VSYNC;     // leave the latch as we found it
+  // Consume the edge we just waited on, so the latch is left clear rather than
+  // holding a vsync this function already accounted for.
+  LCDIFV2_INT_STATUS(0) = LCDIFV2_INT_VSYNC;
   return true;
 }
 }  // namespace
