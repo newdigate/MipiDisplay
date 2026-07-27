@@ -1,11 +1,14 @@
-/* mipi_dsi.h - MIPI-DSI host bring-up (D-PHY + DPI video mode + APB packet TX)
- *              (Raspberry Pi 7" MIPI-DSI display, i.MX RT1176)
+/* soc/mipi_dsi.h - MIPI-DSI host bring-up (D-PHY + DPI video mode + APB packet
+ *                  TX) on the i.MX RT1176.  Panel-INDEPENDENT: the modeline,
+ *                  lane count, video mode and EoTp setting all come from the
+ *                  selected panel's panel_config.h.
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
  *
  * mipiDsiBegin() brings up the MIPI-DSI host that sits between the LCDIFv2
- * (Task 8) and the TC358762 bridge (Task 12): the SoC-level display-interface
+ * (Task 8) and the panel (Task 12 -- the RPi 7"'s TC358762 bridge, or whatever
+ * the selected panel's driver is): the SoC-level display-interface
  * plumbing that block is inert without (video mux, MIPI power domain, and the
  * four IOMUXC_GPR62 clock-domain soft resets), the MIPI-DSI clock GROUP divider
  * (TxClkEsc), the host core config (lane count / EoTp / timeouts), the D-PHY

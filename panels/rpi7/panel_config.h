@@ -1,5 +1,12 @@
-/* display_timing.h - the ONE panel modeline the whole pipeline is built from
- *                    (Raspberry Pi 7" MIPI-DSI display, i.MX RT1176)
+/* panels/rpi7/panel_config.h - everything the SoC layer needs to know about ONE
+ *                    panel: identity, modeline, DSI link parameters and clock
+ *                    plan (Raspberry Pi 7" MIPI-DSI display, i.MX RT1176)
+ *
+ * This is the ONLY file the soc/ layer reads panel facts from.  Selecting a
+ * panel is selecting a different panels/<name>/ directory on the include path
+ * (import_evkb_library(MipiDisplay soc panels/<name>)) -- soc/lcdifv2.cpp,
+ * soc/mipi_dsi.cpp and soc/display_clock.cpp are panel-independent and never
+ * name a panel.
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
@@ -32,6 +39,34 @@
 #pragma once
 #include <Arduino.h>
 #if defined(__IMXRT1176__)
+
+// === Panel identity =========================================================
+// Which panel this config describes.  Display.cpp switches on these to decide
+// which panel driver to call; the soc/ layer never looks at them -- it only
+// reads the geometry, lane and clock constants below, which is the whole point
+// of the split.  Exactly one PANEL_HAS_* is defined in any build, because RT1176
+// has exactly ONE MIPI-DSI host and two DSI panels can never be live at once.
+#define PANEL_HAS_RPI7 1
+constexpr const char *PANEL_NAME = "Raspberry Pi 7\" v1.1 (TC358762 bridge)";
+
+// === DSI link parameters ====================================================
+// Moved here from mipi_dsi.cpp, which used to hard-code them.  Fact-source:
+// mcuxsdk _boards/evkbmimxrt1170/display_support.c, DEMO_PANEL_RASPI_7INCH --
+// DEMO_MIPI_DSI_LANE_NUM 1, videoMode kDSI_DpiNonBurstWithSyncPulse (0),
+// dsiConfig.autoInsertEoTp = false.
+constexpr uint32_t PANEL_DSI_LANES      = 1u;
+constexpr uint32_t PANEL_DSI_VIDEO_MODE = 0u;      // kDSI_DpiNonBurstWithSyncPulse
+constexpr bool     PANEL_DSI_AUTO_EOTP  = false;
+
+// === Clock plan =============================================================
+// This panel needs the VIDEO_PLL brought up over the ANATOP AI protocol (the
+// direct-register path is dead on silicon -- see display_clock.cpp).  A future
+// panel may source its roots from a PLL the boot ROM already started, which is
+// why this is a flag rather than an assumption.
+#define PANEL_NEEDS_VIDEO_PLL 1
+constexpr uint32_t PANEL_ROOT70_LCDIFV2_MUX  = 7u;  // VIDEO_PLL
+constexpr uint32_t PANEL_ROOT71_MIPI_REF_MUX = 1u;  // OSC_24M
+constexpr uint32_t PANEL_ROOT72_MIPI_ESC_MUX = 7u;  // VIDEO_PLL
 
 // Active resolution.
 constexpr uint32_t PANEL_WIDTH  = 800u;   // DEMO_PANEL_WIDTH
@@ -92,5 +127,5 @@ static_assert(PANEL_PITCH_BYTES <= 0xFFFFu,
               "pitch must fit LCDIFV2_CTRLDESCL3[PITCH] and PXPSurface::pitch (both 16-bit)");
 
 #else
-#error "display_timing targets the i.MX RT1176 (__IMXRT1176__)"
+#error "panel_config (rpi7) targets the i.MX RT1176 (__IMXRT1176__)"
 #endif

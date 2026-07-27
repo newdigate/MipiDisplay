@@ -1,4 +1,6 @@
-/* display_clock.cpp - VIDEO_PLL + LCDIFv2/MIPI-DSI clock-root bring-up
+/* soc/display_clock.cpp - VIDEO_PLL + LCDIFv2/MIPI-DSI clock-root bring-up on
+ *                         the i.MX RT1176 (panel-independent; clock SOURCES and
+ *                         PANEL_NEEDS_VIDEO_PLL come from panel_config.h)
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
@@ -49,7 +51,7 @@
  *
  *   ROOT70 feeds the LCDIFv2 pixel clock AND (via DISPLAY_PIXEL_CLK_HZ) the DSI
  *   host's DPI byte arithmetic, so it is sized from the modeline in
- *   display_timing.h: PANEL_HTOTAL 913 x PANEL_VTOTAL 510 = 465,630 clocks/frame
+ *   panel_config.h: PANEL_HTOTAL 913 x PANEL_VTOTAL 510 = 465,630 clocks/frame
  *   -> 60 Hz wants 27,937,800 Hz; 670,500,000 / 24 = 27,937,500 Hz = 59.99936 Hz.
  *   ROOT71 must NOT come from VIDEO_PLL (D-PHY PLL reference jitter) -> OSC_24M.
  *   The exact frequencies stay HW-to-confirm; this file's job is the LOCK.
@@ -68,12 +70,23 @@ constexpr uint32_t root_ctrl(uint32_t mux, uint32_t divide) {
 constexpr uint32_t root_ctrl_divide(uint32_t ctrl) {
   return (ctrl & ROOT_DIV_MASK) + 1u;
 }
+// The MUX of each root is a PANEL property (which source the panel's clock plan
+// wants), so it comes from panel_config.h -- PANEL_ROOT70_LCDIFV2_MUX 7 /
+// PANEL_ROOT71_MIPI_REF_MUX 1 / PANEL_ROOT72_MIPI_ESC_MUX 7 are the same
+// CCM_CLOCK_ROOT_MUX_{VIDEO_PLL,OSC_24M} values this used to spell inline, so
+// this is a rename, not a re-plan.  The DIVIDERS stay in display_clock.h, where
+// they are derived alongside the frequencies mipi_dsi.cpp consumes -- only the
+// SOURCE is a free panel choice; the divider is bound to those frequencies.
+static_assert(PANEL_ROOT70_LCDIFV2_MUX  <= 7u &&
+              PANEL_ROOT71_MIPI_REF_MUX <= 7u &&
+              PANEL_ROOT72_MIPI_ESC_MUX <= 7u,
+              "clock-root MUX must fit CONTROL[10:8] (panel_config.h)");
 constexpr uint32_t ROOT70_LCDIFV2_VAL =
-    root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, DISPLAY_ROOT70_LCDIFV2_DIV);
+    root_ctrl(PANEL_ROOT70_LCDIFV2_MUX, DISPLAY_ROOT70_LCDIFV2_DIV);
 constexpr uint32_t ROOT71_MIPI_REF_VAL =
-    root_ctrl(CCM_CLOCK_ROOT_MUX_OSC_24M, DISPLAY_ROOT71_MIPI_REF_DIV);
+    root_ctrl(PANEL_ROOT71_MIPI_REF_MUX, DISPLAY_ROOT71_MIPI_REF_DIV);
 constexpr uint32_t ROOT72_MIPI_ESC_VAL =
-    root_ctrl(CCM_CLOCK_ROOT_MUX_VIDEO_PLL, DISPLAY_ROOT72_MIPI_ESC_DIV);
+    root_ctrl(PANEL_ROOT72_MIPI_ESC_MUX, DISPLAY_ROOT72_MIPI_ESC_DIV);
 
 static_assert(root_ctrl_divide(ROOT70_LCDIFV2_VAL) == DISPLAY_ROOT70_LCDIFV2_DIV,
               "ROOT70 CONTROL word must encode DISPLAY_ROOT70_LCDIFV2_DIV");
@@ -182,6 +195,7 @@ void pmuEnablePllLdo() {
 }  // namespace
 
 bool displayClockInit() {
+#if PANEL_NEEDS_VIDEO_PLL
   // === VIDEO PLL bring-up via the ANATOP AI protocol =====================
   // Mirrors fsl_clock.c CLOCK_InitVideoPll() step by step (see header).  Cold
   // boot: PLL_VIDEO_CTRL reset = 0x4000 (GATE set, STABLE clear), so the SDK's
@@ -226,10 +240,23 @@ bool displayClockInit() {
   videoAiWrite(AI_CTRL0_SET, CTRL0_ENABLE);
   ANADIG_PLL_VIDEO_CTRL &= ~ANADIG_PLL_VIDEO_CTRL_GATE;
   videoAiWrite(AI_CTRL0_CLR, CTRL0_BYPASS);
+#else
+  // This panel sources every display root from a PLL the boot ROM already
+  // brought up (see panel_config.h), so there is no PLL to configure here and
+  // nothing to poll for lock.  Skipping it is not a shortcut: bringing up a
+  // PLL nothing reads would add a failure mode for no benefit.
+  //
+  // `lock` is the return value's "the clock SOURCE is good" term.  With no PLL
+  // to bring up there is no such step to fail, so it is vacuously true -- and
+  // the roots' read-back below (roots_ok) is then the whole of what this
+  // function verifies, which is exactly right: it is all this function did.
+  constexpr bool lock = true;
+#endif
 
   // === CCM clock roots: LCDIFv2 pixel + MIPI D-PHY ref + MIPI escape ======
-  // ROOT70/72 muxed to VIDEO_PLL (mux 7); ROOT71 to OSC_24M (mux 1).  Read each
-  // back to confirm the CCM accepted the config.
+  // Sources come from panel_config.h's PANEL_ROOT7n_*_MUX (this panel: ROOT70/72
+  // VIDEO_PLL mux 7, ROOT71 OSC_24M mux 1).  Read each back to confirm the CCM
+  // accepted the config.
   CCM_CLOCK_ROOT70_CONTROL = ROOT70_LCDIFV2_VAL;
   CCM_CLOCK_ROOT71_CONTROL = ROOT71_MIPI_REF_VAL;
   CCM_CLOCK_ROOT72_CONTROL = ROOT72_MIPI_ESC_VAL;

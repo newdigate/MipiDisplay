@@ -1,26 +1,36 @@
-/* Display.cpp - Raspberry Pi 7" MIPI-DSI Touch Display (v1.1) driver facade
+/* Display.cpp - MIPI-DSI panel driver facade (i.MX RT1176); see Display.h for
+ *               how the panel is selected
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
  */
 #include "Display.h"
-#include "rpi_attiny.h"
 #include "display_clock.h"
-#include "display_timing.h"
+#include "panel_config.h"
 #include "lcdifv2.h"
 #include "mipi_dsi.h"
+#if PANEL_HAS_RPI7
+#include "rpi_attiny.h"
 #include "tc358762.h"
+#else
+#error "panel_config.h must define exactly one PANEL_HAS_* macro"
+#endif
 #include <PXP.h>
 #if defined(__IMXRT1176__)
 DisplayClass Display;
 bool DisplayClass::begin() {
+#if PANEL_HAS_RPI7
+  // Panel-board power management (RPi 7" only): the ATtiny on the panel PCB
+  // holds the panel and its backlight off until told otherwise over I2C.  A
+  // panel with no such controller simply has no stage here.
   _attiny_ok = attinyBegin();
-  if (!_attiny_ok) return false;  // fail-fast: also short-circuits the PLL/LCDIFv2/DSI/bridge
+  if (!_attiny_ok) return false;  // fail-fast: also short-circuits the clock/LCDIFv2/DSI/panel
                                    // stages below
+#endif
 
   // Task 6: VIDEO_PLL + LCDIFv2/MIPI clock-root bring-up. Feeds both the
   // LCDIFv2 (Task 8) and the MIPI-DSI host (Task 10).
-  _pll_ok = displayClockInit();
-  if (!_pll_ok) return false;     // fail-fast: no point configuring LCDIFv2/DSI without clocks
+  _clk_ok = displayClockInit();
+  if (!_clk_ok) return false;     // fail-fast: no point configuring LCDIFv2/DSI without clocks
 
   // Task 8: LCDIFv2 framebuffer (SDRAM) + panel-timing/layer-0 scanout
   // bring-up. _fb is populated here so fillScreen() (Task 13) and the
@@ -38,18 +48,21 @@ bool DisplayClass::begin() {
   _dsi_ok = mipiDsiBegin();
   if (!_dsi_ok) return false;     // fail-fast: no link for the bridge to talk over
 
+#if PANEL_HAS_RPI7
   // Task 12: TC358762 DSI->DPI bridge on the panel board. Configured in-band
   // over the DSI link (generic long writes), so it MUST come last: the bridge
   // has no registers in the SoC map and nothing to listen with until the host
-  // above is up.
-  _bridge_ok = tc358762Init();
-  if (!_bridge_ok) return false;  // fail-fast: no point returning true with the bridge unconfigured
+  // above is up.  This is the "panel is now configured" stage -- whatever the
+  // selected panel needs said to it over the live DSI link.
+  _panel_ok = tc358762Init();
+  if (!_panel_ok) return false;   // fail-fast: no point returning true with the panel unconfigured
+#endif
 
-  return true;           // every stage up: ATtiny -> clocks -> LCDIFv2 -> DSI host -> bridge
+  return true;           // every stage up: ATtiny -> clocks -> LCDIFv2 -> DSI host -> panel
 }
 namespace {
 // Bound for the scanout wait below.  At the modeline's 59.999 Hz
-// (display_timing.h / display_clock.h) a frame is 16.67 ms and the two edges
+// (panel_config.h / display_clock.h) a frame is 16.67 ms and the two edges
 // this waits for are 33.3 ms; 100 ms is ~6 frames of slack, enough to absorb a
 // missed edge without turning a stopped display into a hang.
 constexpr uint32_t FRAME_WAIT_MS = 100u;
@@ -125,7 +138,7 @@ void DisplayClass::fillScreen(uint16_t rgb565) {
 
   // Output surface = the LIVE scanout buffer LCDIFv2 layer 0 reads, described
   // with the same three numbers lcdifv2Begin() programmed into CTRLDESCL1/3
-  // (display_timing.h is the single home for all of them, so the fill and the
+  // (panel_config.h is the single home for all of them, so the fill and the
   // scanout cannot disagree about the geometry). SDRAM is PXP-reachable --
   // PXPSurface::reachable() lists 0x8000_0000..0x8400_0000, HW-verified by the
   // PXP gate's SDRAM case.

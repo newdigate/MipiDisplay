@@ -1,4 +1,5 @@
-/* lcdifv2.cpp - LCDIFv2 display-controller bring-up (RPi 7" MIPI-DSI display)
+/* soc/lcdifv2.cpp - LCDIFv2 layer scanout for a MIPI-DSI panel on the i.MX
+ *                   RT1176 (panel-independent; geometry from panel_config.h)
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
@@ -16,7 +17,7 @@
  *   (BPP | EN, then | SHADOW_LOAD_EN once the descriptor is complete)
  *   LCDIFV2_EnableDisplay() -> DISP_PARA |= DISP_ON, done last
  * condensed into direct register writes (no per-field helper functions), to
- * match this repo's other display drivers (rpi_attiny.cpp, display_clock.cpp).
+ * match this library's other drivers (display_clock.cpp, mipi_dsi.cpp).
  *
  * v1 scope (YAGNI): layer 0 only, RGB565, one framebuffer, no CSC/blend/CLUT/
  * multi-layer/interrupts. The other registers LCDIFV2_ResetRegister() would
@@ -27,7 +28,7 @@
  * SW_RESET zeroes.
  *
  * === PANEL TIMING (RPi 7" v1.1) =============================================
- * The modeline is NOT spelled out here: it lives in display_timing.h, the one
+ * The modeline is NOT spelled out here: it lives in panel_config.h, the one
  * place mipi_dsi.cpp also reads it from, so the LCDIFv2 registers and the DSI
  * DPI blanking cannot drift apart.  It is NXP's validated RPi-7" modeline
  * (display_support.c, DEMO_PANEL_RASPI_7INCH): HSW 20 / HFP 70 / HBP 23,
@@ -73,15 +74,15 @@
  * =============================================================================
  */
 #include "lcdifv2.h"
-#include "display_timing.h"
+#include "panel_config.h"
 #if defined(__IMXRT1176__)
 
 namespace {
 // Panel geometry, the modeline and the framebuffer layout all come from
-// display_timing.h -- PANEL_WIDTH / PANEL_HEIGHT / PANEL_H{FP,SW,BP} /
+// panel_config.h -- PANEL_WIDTH / PANEL_HEIGHT / PANEL_H{FP,SW,BP} /
 // PANEL_V{FP,SW,BP} / PANEL_PITCH_BYTES / PANEL_FB_BYTES.  The stride and size
 // used to be local constants here; they moved out when Task 13's PXP fill
-// became a second consumer of the same stride (see display_timing.h).  Only the
+// became a second consumer of the same stride (see panel_config.h).  Only the
 // things that are genuinely LCDIFv2's own are declared here.
 
 // Line order RGB (kLCDIFV2_LineOrderRGB in the SDK enum) = field value 0.

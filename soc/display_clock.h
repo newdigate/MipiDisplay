@@ -1,6 +1,8 @@
-/* display_clock.h - VIDEO_PLL + LCDIFv2/MIPI-DSI clock-root bring-up, and the
- *                   ONE clock plan the whole display pipeline is built from
- *                   (Raspberry Pi 7" MIPI-DSI display, i.MX RT1176)
+/* soc/display_clock.h - VIDEO_PLL + LCDIFv2/MIPI-DSI clock-root bring-up, and
+ *                       the ONE clock plan the display pipeline is built from
+ *                       (i.MX RT1176).  Panel-INDEPENDENT: which SOURCE each
+ *                       root takes, and whether a PLL has to be brought up at
+ *                       all, come from the selected panel's panel_config.h.
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
@@ -40,7 +42,7 @@
  */
 #pragma once
 #include <Arduino.h>
-#include "display_timing.h"
+#include "panel_config.h"
 #if defined(__IMXRT1176__)
 
 // === Clock sources ==========================================================
@@ -57,7 +59,7 @@ constexpr uint32_t DISPLAY_OSC_24M_HZ = 24000000u;
 // 27..54.
 //
 // Target: a pixel clock that makes this panel's modeline land on 60.0 Hz.
-// display_timing.h fixes the frame at PANEL_HTOTAL * PANEL_VTOTAL =
+// panel_config.h fixes the frame at PANEL_HTOTAL * PANEL_VTOTAL =
 // 913 * 510 = 465,630 pixel clocks, so 60 Hz wants 27,937,800 Hz.  Choosing
 // the PLL and the ROOT70 divider TOGETHER (both are free) gets essentially
 // exactly there:
@@ -106,7 +108,7 @@ constexpr uint32_t DISPLAY_DPHY_REF_CLK_HZ =
 constexpr uint32_t DISPLAY_ESC_ROOT_CLK_HZ =
     DISPLAY_VIDEO_PLL_HZ / DISPLAY_ROOT72_MIPI_ESC_DIV;     // 47,892,857 Hz
 
-// Refresh rate this clock plan gives the display_timing.h modeline, in
+// Refresh rate this clock plan gives the panel_config.h modeline, in
 // milli-Hz (integer, so it can be asserted on).  59,999 mHz = 59.999 Hz.
 constexpr uint32_t DISPLAY_REFRESH_MILLIHZ =
     (uint32_t)(((uint64_t)DISPLAY_PIXEL_CLK_HZ * 1000u) /
@@ -131,16 +133,19 @@ static_assert(DISPLAY_ROOT70_LCDIFV2_DIV >= 1u && DISPLAY_ROOT70_LCDIFV2_DIV <= 
               DISPLAY_ROOT71_MIPI_REF_DIV >= 1u && DISPLAY_ROOT71_MIPI_REF_DIV <= 256u &&
               DISPLAY_ROOT72_MIPI_ESC_DIV >= 1u && DISPLAY_ROOT72_MIPI_ESC_DIV <= 256u,
               "CCM clock-root dividers must fit the 8-bit DIV field (1..256)");
-// THE cross-check between this file and display_timing.h: the pixel clock has
+// THE cross-check between this file and panel_config.h: the pixel clock has
 // to actually paint that modeline at a plausible refresh rate.
 static_assert(DISPLAY_REFRESH_MILLIHZ >= 55000u && DISPLAY_REFRESH_MILLIHZ <= 65000u,
               "pixel clock / (PANEL_HTOTAL * PANEL_VTOTAL) must land near 60 Hz");
 
-// Bring up VIDEO_PLL (ANATOP AI protocol) + the LCDIFv2/MIPI clock roots and
-// ungate LPCG130/131.  Returns true iff the PLL reported STABLE within the spin
-// cap AND every clock root read back the value we wrote.  The AI-protocol lock
-// is HW-verified at Task 14 (the direct-register path it replaced never locked
-// on silicon); the real output frequencies stay panel-confirmed.
+// Bring up VIDEO_PLL (ANATOP AI protocol, only where the selected panel's
+// PANEL_NEEDS_VIDEO_PLL asks for it) + the LCDIFv2/MIPI clock roots, and ungate
+// LPCG130/131.  Returns true iff the PLL reported STABLE within the spin cap
+// AND every clock root read back the value we wrote -- with no PLL to bring up
+// there is no lock step to fail, so the root read-back is the whole test.  The
+// AI-protocol lock is HW-verified at Task 14 (the direct-register path it
+// replaced never locked on silicon); the real output frequencies stay
+// panel-confirmed.
 bool displayClockInit();
 
 #else

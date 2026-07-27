@@ -1,17 +1,22 @@
-/* Display.h - Raspberry Pi 7" MIPI-DSI Touch Display (v1.1) driver facade
+/* Display.h - MIPI-DSI panel driver facade (i.MX RT1176)
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
  *
- * begin() runs the whole bring-up in order (ATtiny panel power -> VIDEO_PLL ->
- * LCDIFv2 -> MIPI-DSI host -> TC358762 bridge); fillScreen() paints the SDRAM
+ * begin() runs the whole bring-up in order (panel power -> display clocks ->
+ * LCDIFv2 -> MIPI-DSI host -> panel config); fillScreen() paints the SDRAM
  * framebuffer with the PXP 2D engine and waits for a scanout frame.  See
  * Display.cpp for both.
+ *
+ * WHICH panel is a compile-time choice -- panels/<name>/panel_config.h, put on
+ * the include path by import_evkb_library(MipiDisplay soc panels/<name>).  That
+ * is not a limitation: the RT1176 has exactly ONE MIPI-DSI host, so two DSI
+ * panels can never be driven at the same time anyway.
  */
 #pragma once
 #include <Arduino.h>
 #if defined(__IMXRT1176__)
-#include "display_timing.h"   // PANEL_WIDTH / PANEL_HEIGHT -- the one geometry home
+#include "panel_config.h"   // the selected panel: geometry, DSI link, clock plan
 
 // RGB565 -> RGB888 by standard bit replication (the low bits repeat the high
 // ones, so full-scale maps to full-scale).
@@ -44,12 +49,19 @@ public:
   uint16_t width()  const { return PANEL_WIDTH; }
   uint16_t height() const { return PANEL_HEIGHT; }
   uint16_t *framebuffer() const { return _fb; }   // v1 internal/debug
-  // stage status for the gate (each true once that layer is up)
+  // Stage status for the gate (each true once that layer is up).  The names are
+  // panel-NEUTRAL on purpose: clkOk() is "the display clock roots are up",
+  // whether or not bringing them up involved a PLL of our own, and panelOk() is
+  // "the panel itself is configured", whatever that panel's driver had to say
+  // to it.  Only attinyOk() names a specific part, and it exists only for the
+  // panel that has one.
+#if PANEL_HAS_RPI7
   bool attinyOk() const { return _attiny_ok; }
-  bool pllOk()    const { return _pll_ok; }
+#endif
+  bool clkOk()    const { return _clk_ok; }
   bool lcdifOk()  const { return _lcdif_ok; }
   bool dsiOk()    const { return _dsi_ok; }
-  bool bridgeOk() const { return _bridge_ok; }
+  bool panelOk()  const { return _panel_ok; }
   // True once a fillScreen() has watched a whole LCDIFv2 frame scan out of the
   // framebuffer.  This is the ONLY evidence that display timing is actually
   // running: a pixel checksum (of the buffer, or of what the virtual bridge
@@ -57,14 +69,16 @@ public:
   bool frameOk()  const { return _frame_ok; }
 private:
   uint16_t *_fb = nullptr;
+#if PANEL_HAS_RPI7
   bool _attiny_ok = false;
-  bool _pll_ok = false;
+#endif
+  bool _clk_ok = false;
   bool _lcdif_ok = false;
   bool _dsi_ok = false;
-  bool _bridge_ok = false;
+  bool _panel_ok = false;
   bool _frame_ok = false;
 };
 extern DisplayClass Display;
 #else
-#error "The RPiDisplay library targets the i.MX RT1176 (__IMXRT1176__)"
+#error "The MipiDisplay library targets the i.MX RT1176 (__IMXRT1176__)"
 #endif

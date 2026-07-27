@@ -1,5 +1,6 @@
-/* lcdifv2.h - LCDIFv2 display-controller bring-up (RPi 7" MIPI-DSI display,
- *             i.MX RT1176)
+/* soc/lcdifv2.h - LCDIFv2 layer scanout for a MIPI-DSI panel on the i.MX
+ *                 RT1176.  Panel-INDEPENDENT: the geometry it programs comes
+ *                 entirely from the selected panel's panel_config.h.
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
@@ -19,7 +20,7 @@
  *       LCDIFV2_SetLayerBufferAddr() / LCDIFV2_EnableLayer() /
  *       LCDIFV2_TriggerLayerShadowLoad() / LCDIFV2_EnableDisplay()
  *   - Panel timing (RPi 7" v1.1): NOT spelled out here or in the .cpp -- it
- *     lives in display_timing.h, the single home shared with mipi_dsi.cpp so
+ *     lives in panel_config.h, the single home shared with mipi_dsi.cpp so
  *     the LCDIFv2 registers and the DSI DPI blanking cannot drift apart.  It
  *     is NXP's validated RPi-7" modeline (mcuxsdk-examples
  *     _boards/evkbmimxrt1170/display_support.c, DEMO_PANEL_RASPI_7INCH):
@@ -41,7 +42,7 @@
  * VSYN_PARA/CTRL against any real timing. So LCDIFV2_OK (register readback ==
  * what was written) proves the driver programmed the display controller
  * correctly; the panel timing and polarity VALUES themselves are only proven
- * against the real TC358762/panel (Task 14).  display_timing.h and
+ * against the real TC358762/panel (Task 14).  panel_config.h and
  * display_clock.h carry static_asserts for the invariants that CAN be checked
  * without hardware (htotal/vtotal, register field widths, and that the pixel
  * clock paints this modeline at ~60 Hz).

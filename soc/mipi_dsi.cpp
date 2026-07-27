@@ -1,4 +1,6 @@
-/* mipi_dsi.cpp - MIPI-DSI host bring-up (RPi 7" MIPI-DSI display, i.MX RT1176)
+/* soc/mipi_dsi.cpp - MIPI-DSI host bring-up for a MIPI-DSI panel on the i.MX
+ *                    RT1176 (panel-independent; link parameters and modeline
+ *                    from panel_config.h)
  *
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
@@ -101,7 +103,7 @@
  * So the whole pipeline -- the LCDIFv2 modeline, display_clock.h's ROOT70 pixel
  * clock and the DPI blanking here -- is aligned on NXP's own, validated,
  * longer-blanking RPi-7" modeline, which now lives in exactly one place
- * (display_timing.h): PANEL_HSW 20 / PANEL_HFP 70 / PANEL_HBP 23 (htotal 913)
+ * (panel_config.h): PANEL_HSW 20 / PANEL_HFP 70 / PANEL_HBP 23 (htotal 913)
  * with the vertical numbers PANEL_VSW 2 / PANEL_VFP 7 / PANEL_VBP 21
  * (vtotal 510) that mainline and NXP already agreed on.  With
  * coff = 1 * 744,000,000 / (27,937,500 * 8) = 3.3289 bytes per pixel clock, and
@@ -140,7 +142,7 @@
  * =============================================================================
  */
 #include "mipi_dsi.h"
-#include "display_timing.h"   // the ONE modeline (shared with lcdifv2.cpp)
+#include "panel_config.h"     // the ONE modeline (shared with lcdifv2.cpp)
 #include "display_clock.h"    // the ONE clock plan (shared with display_clock.cpp)
 #if defined(__IMXRT1176__)
 
@@ -159,17 +161,19 @@ namespace {
 
 // === Panel geometry + DPI blanking ==========================================
 // NOT declared here.  PANEL_WIDTH / PANEL_HEIGHT and the modeline
-// PANEL_H{FP,SW,BP} / PANEL_V{FP,VSW,BP} come from display_timing.h -- the same
+// PANEL_H{FP,SW,BP} / PANEL_V{FP,VSW,BP} come from panel_config.h -- the same
 // header lcdifv2.cpp programs into DISP_SIZE / HSYN_PARA / VSYN_PARA.  This
 // file feeds the horizontal three through the pixel-clocks -> DSI-bytes
 // conversion below and the vertical ones straight into DPI VFP/VBP/VACTIVE, so
 // the two blocks are describing the same frame by construction.  (PANEL_VSW is
 // not a DPI register; the DSI derives the V sync pulse itself.)
 
-// One data lane is enough for 800x480x24bpp at 60 Hz and is what
-// display_support.c uses for DEMO_PANEL_RASPI_7INCH (DEMO_MIPI_DSI_LANE_NUM 1;
-// the other panels there use 2).  CFG_NUM_LANES holds lanes-1 (DSI_Init()).
-constexpr uint32_t DSI_LANES = 1u;
+// Lane count, video mode and EoTp are PANEL properties, not SoC properties --
+// they now live in panel_config.h so a second panel is a new config, not an
+// edit to this file.  CFG_NUM_LANES holds lanes-1 (DSI_Init()).
+constexpr uint32_t DSI_LANES = PANEL_DSI_LANES;
+static_assert(DSI_LANES == 1u || DSI_LANES == 2u,
+              "this SoC's D-PHY exposes 1 or 2 data lanes on this board");
 
 // Blanking-packet overheads in DSI bytes -- fsl_mipi_dsi.c
 // DSI_HSA_OVERHEAD_BYTE / DSI_HFP_OVERHEAD_BYTE / DSI_HBP_OVERHEAD_BYTE.
@@ -218,7 +222,15 @@ constexpr uint32_t DSI_TCLK_PREPARE_HALF_ESC_CLK_MAX  = 3u;
 // === DPI enumerator values -- fsl_mipi_dsi.h ================================
 constexpr uint32_t DSI_DPI_COLOR_CODING_24BIT     = 5u;  // kDSI_Dpi24Bit
 constexpr uint32_t DSI_DPI_PIXEL_PACKET_24BIT     = 3u;  // kDSI_PixelPacket24Bit
-constexpr uint32_t DSI_DPI_VIDEO_NONBURST_SYNC_PULSE = 0u;  // kDSI_DpiNonBurstWithSyncPulse
+// Video-mode encoding (fsl_mipi_dsi.h dsi_dpi_video_mode_t):
+//   0 = kDSI_DpiNonBurstWithSyncPulse, 1 = ...SyncEvent, 2 = kDSI_DpiBurst
+// The VALUE this build uses is panel_config.h's PANEL_DSI_VIDEO_MODE; these two
+// stay as the documentation of what that number means, and as the bound the
+// assert below checks it against.
+constexpr uint32_t DSI_DPI_VIDEO_NONBURST_SYNC_PULSE = 0u;
+constexpr uint32_t DSI_DPI_VIDEO_BURST               = 2u;
+static_assert(PANEL_DSI_VIDEO_MODE <= DSI_DPI_VIDEO_BURST,
+              "panel_config.h's PANEL_DSI_VIDEO_MODE must be a valid encoding");
 
 // === Bounded spin caps ======================================================
 // Every poll in this file is capped so a model or silicon regression fails
@@ -538,10 +550,14 @@ bool mipiDsiBegin() {
   //   enableTxUlps = false (the ULPS register lives in the DSI CSR block, which
   //   this device/QEMU model does not expose -- FSL_FEATURE_DSI_CSR_OFFSET is
   //   not defined for MIMXRT1176, so the SDK skips it too).
+  // The two of those the SDK varies PER PANEL -- numLanes and autoInsertEoTp --
+  // are read from panel_config.h (PANEL_DSI_LANES / PANEL_DSI_AUTO_EOTP); the
+  // rest are DSI_GetDefaultConfig() values the SDK uses for every panel on this
+  // board, so they stay literals here.
   const uint32_t cfg_num_lanes = DSI_LANES - 1u;
   DSI_HOST_CFG_NUM_LANES             = cfg_num_lanes;
   DSI_HOST_CFG_NONCONTINUOUS_CLK     = 0u;
-  DSI_HOST_CFG_AUTOINSERT_EOTP       = 0u;
+  DSI_HOST_CFG_AUTOINSERT_EOTP       = PANEL_DSI_AUTO_EOTP ? 1u : 0u;
   DSI_HOST_CFG_EXTRA_CMDS_AFTER_EOTP = 0u;
   DSI_HOST_CFG_HTX_TO_COUNT          = 0u;
   DSI_HOST_CFG_LRX_H_TO_COUNT        = 0u;
@@ -644,7 +660,7 @@ bool mipiDsiBegin() {
   const uint32_t dpi_payload_size = PANEL_WIDTH;
   const uint32_t dpi_color_coding = DSI_DPI_COLOR_CODING_24BIT & DSI_DPI_INTERFACE_COLOR_CODING_MASK;
   const uint32_t dpi_pixel_format = DSI_DPI_PIXEL_PACKET_24BIT & DSI_DPI_PIXEL_FORMAT_MASK;
-  const uint32_t dpi_video_mode   = DSI_DPI_VIDEO_NONBURST_SYNC_PULSE & DSI_DPI_VIDEO_MODE_MASK;
+  const uint32_t dpi_video_mode   = PANEL_DSI_VIDEO_MODE & DSI_DPI_VIDEO_MODE_MASK;
   const uint32_t dpi_vactive      = PANEL_HEIGHT & DSI_DPI_VACTIVE_MASK;
 
   uint32_t dpi_hfp = 0u, dpi_hbp = 0u, dpi_hsa = 0u;
