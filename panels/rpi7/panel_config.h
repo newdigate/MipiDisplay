@@ -68,6 +68,45 @@ constexpr uint32_t PANEL_ROOT70_LCDIFV2_MUX  = 7u;  // VIDEO_PLL
 constexpr uint32_t PANEL_ROOT71_MIPI_REF_MUX = 1u;  // OSC_24M
 constexpr uint32_t PANEL_ROOT72_MIPI_ESC_MUX = 7u;  // VIDEO_PLL
 
+// CCM root output = source / divider (the CONTROL register's DIV field holds
+// divider-1; display_clock.cpp encodes that and static_asserts the round trip).
+// These used to live in display_clock.h as DISPLAY_ROOT7n_*_DIV; they are panel
+// facts -- chosen together with the VIDEO_PLL multiplier below to land 60 Hz on
+// THIS modeline -- so they belong beside the mux that selects their source, not
+// in the panel-independent SoC layer.
+//
+// Target: a pixel clock that makes this panel's modeline land on 60.0 Hz.
+// The modeline below fixes the frame at PANEL_HTOTAL * PANEL_VTOTAL =
+// 913 * 510 = 465,630 pixel clocks, so 60 Hz wants 27,937,800 Hz.  Choosing
+// the PLL and the ROOT70 divider TOGETHER (both are free) gets essentially
+// exactly there:
+//     loopDivider 27 + 15/16  ->  24 MHz * 27.9375   = 670,500,000 Hz
+//     ROOT70 /24              ->  670,500,000 / 24   =  27,937,500 Hz
+//     refresh                 ->  27,937,500/465,630 =      59.99936 Hz
+// i.e. 1 part in 93,000 low -- 4 ppm of a frame per second.  (An earlier
+// revision fixed ROOT70 at /23 and concluded 60 Hz was unreachable; that only
+// held because the divider was pinned.  It is not.)
+//
+// The same PLL move also carries the OTHER two VIDEO_PLL-sourced roots TOWARD
+// their NXP targets rather than away: MIPI_ESC /14 becomes 47.89 MHz (NXP uses
+// 48) and its TxClkEsc /3 becomes 15.96 MHz (NXP's comment says 16).
+//
+// (The VIDEO_PLL fractional-N register config itself -- loopDivider 27 + 15/16
+// -- stays in soc/display_clock.h, guarded by PANEL_NEEDS_VIDEO_PLL, because it
+// is the bring-up sequence's own input; display_clock.h static_asserts that
+// PLL frequency against the two derived frequencies below, so the pairing above
+// cannot silently come apart.)
+constexpr uint32_t PANEL_ROOT70_LCDIFV2_DIV  = 24u;  // from VIDEO_PLL
+constexpr uint32_t PANEL_ROOT71_MIPI_REF_DIV = 1u;   // from OSC_24M
+constexpr uint32_t PANEL_ROOT72_MIPI_ESC_DIV = 14u;  // from VIDEO_PLL
+
+// Derived root frequencies the rest of the library consumes.  Spelled as
+// literals here (rather than VIDEO_PLL/div) so this header stays free of the
+// SoC's PLL constants; display_clock.h checks both against the PLL config it
+// owns, so a divider edit on either side fails the BUILD.
+constexpr uint32_t PANEL_PIXEL_CLK_HZ    = 27937500u;  // 670,500,000 / 24
+constexpr uint32_t PANEL_ESC_ROOT_CLK_HZ = 47892857u;  // 670,500,000 / 14
+
 // Active resolution.
 constexpr uint32_t PANEL_WIDTH  = 800u;   // DEMO_PANEL_WIDTH
 constexpr uint32_t PANEL_HEIGHT = 480u;   // DEMO_PANEL_HEIGHT

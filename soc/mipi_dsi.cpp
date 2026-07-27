@@ -182,13 +182,17 @@ constexpr uint32_t DSI_HFP_OVERHEAD_BYTE = 12u;
 constexpr uint32_t DSI_HBP_OVERHEAD_BYTE = 10u;
 
 // === Clock plan (see the file header for the arithmetic) =====================
-// DERIVED, not restated: display_clock.h owns the PLL config and the three root
-// dividers, and exports the frequencies they produce.  These aliases exist only
-// to keep the SDK-shaped names the arithmetic below reads with; a divider edit
-// in display_clock.h propagates here automatically.
-constexpr uint32_t DSI_DPI_PIXEL_CLK_HZ = DISPLAY_PIXEL_CLK_HZ;     // ROOT70, VIDEO_PLL/24
-constexpr uint32_t DSI_DPHY_REF_CLK_HZ  = DISPLAY_DPHY_REF_CLK_HZ;  // ROOT71, OSC_24M (mux 1, div 1)
-constexpr uint32_t DSI_ESC_ROOT_CLK_HZ  = DISPLAY_ESC_ROOT_CLK_HZ;  // ROOT72, VIDEO_PLL/14
+// DERIVED, not restated.  These aliases exist only to keep the SDK-shaped names
+// the arithmetic below reads with; a clock-plan edit propagates here
+// automatically.
+//
+// The DPI pixel clock the D-PHY bit rate is sized from, and the escape root, are
+// defined by the panel (panel_config.h picks the root mux/divider that produces
+// them), never here.  The D-PHY reference is OSC_24M on every panel, so
+// display_clock.h owns it.
+constexpr uint32_t DSI_DPI_PIXEL_CLK_HZ = PANEL_PIXEL_CLK_HZ;       // ROOT70
+constexpr uint32_t DSI_DPHY_REF_CLK_HZ  = DISPLAY_DPHY_REF_CLK_HZ;  // ROOT71, OSC_24M (mux 1)
+constexpr uint32_t DSI_ESC_ROOT_CLK_HZ  = PANEL_ESC_ROOT_CLK_HZ;    // ROOT72
 constexpr uint32_t DSI_TX_ESC_CLK_HZ    = DSI_ESC_ROOT_CLK_HZ / 3u; // clock group div0+1 = 3
 
 // TxClkEsc must land in the 12-20 MHz band BOARD_InitMipiDsiClock()'s comment
@@ -581,7 +585,10 @@ bool mipiDsiBegin() {
   // Desired HS bit clock -- BOARD_SetMipiDsiConfig():
   //   mipiDsiDphyBitClkFreq_Hz = dpiClk * (24 / numLanes);
   //   mipiDsiDphyBitClkFreq_Hz = (mipiDsiDphyBitClkFreq_Hz / 8) * 9;
-  // 27,937,500 * 24 = 670,500,000; * 9/8 = 754,312,500 Hz.
+  // 24 bits per output pixel spread over the lanes, then the SDK's 9/8 headroom
+  // ("to ensure it is fast enough").  Both inputs are panel facts, so the result
+  // is too: 1-lane 27,937,500 Hz -> 754,312,500 Hz; 2-lane 58,666,666 Hz ->
+  // 791,999,991 Hz.
   // (desired_bit_clk_hz / actual_bit_clk_hz keep the SDK's own variable names,
   // re-spelled in this file's snake_case -- see mipiDsiDphyBitClkFreq_Hz in
   // BOARD_SetMipiDsiConfig() and DSI_InitDphy()'s return value.)
