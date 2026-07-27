@@ -108,12 +108,15 @@ bool lcdifv2Begin(uint16_t **fb) {
   // the LCDIFv2 registers are programmed correctly (register readback,
   // below) -- pixel content is Task 13's job (fillScreen(), via PXP).
   //
-  // ALIGNMENT (Task 14 HW-found): extmem_malloc only 4-byte-aligns (it returned
-  // 0x8000000C), and a base that unaligned makes the LCDIFv2's AXI burst fetch
-  // straddle boundaries -- the display FIFO underran (INT_STATUS_D0[UNDERRUN])
-  // and the panel showed white.  The scanout base must be 64-byte aligned, so
-  // over-allocate a cache line and round up.  (PXP writes and FB_SUM use the
-  // SAME aligned pointer, so nothing downstream sees the padding.)
+  // ALIGNMENT: extmem_malloc only 4-byte-aligns (it returned 0x8000000C); a
+  // base that unaligned makes the LCDIFv2's AXI burst fetch straddle cache-line
+  // boundaries, so the scanout base is rounded up to 64 bytes -- over-allocate a
+  // cache line and round up.  (PXP writes and FB_SUM use the SAME aligned
+  // pointer, so nothing downstream sees the padding.)  NOTE (Task 14): alignment
+  // was first SUSPECTED as the cause of the backlit-white panel and fixed here,
+  // but on HW it did NOT clear the display-FIFO underrun -- the real cause was a
+  // missing CTRLDESCL5.SAFETY_EN (see the layer-config write below).  The 64-byte
+  // alignment is kept anyway: it is correct AXI-burst practice regardless.
   constexpr uint32_t FB_ALIGN = 64u;
   uint8_t *raw = (uint8_t *)extmem_malloc(PANEL_FB_BYTES + FB_ALIGN);
   if (!raw) return false;
@@ -122,11 +125,12 @@ bool lcdifv2Begin(uint16_t **fb) {
   *fb = buf;   // stored even if the register verify below fails -- see the
                // header comment (no-rollback, matches attinyBegin()).
   // NOTE (Task 14): setting the LCDIFv2 NIC-301 AXI QoS to max (GPV0 0x41045100
-  // /104) did NOT clear the display-FIFO underrun that leaves the panel white,
-  // so it is NOT done here -- the underrun is a deeper SEMC read-latency /
-  // bandwidth issue (next session).  It also writes an address the QEMU machine
-  // does not model, which would need adding there first.  See the memory note
-  // rt1176-rpi-display-hw-bringup for the full underrun diagnosis.
+  // /104) also did NOT clear the display-FIFO underrun, so it is NOT done here
+  // -- the underrun was never a SEMC bandwidth / AXI-QoS problem (that lead was
+  // chased and ruled out on HW), it was the missing CTRLDESCL5.SAFETY_EN below.
+  // The QoS write also targets an address the QEMU machine does not model, which
+  // would need adding there first.  See the memory note
+  // rt1176-rpi-display-hw-bringup for the full diagnosis.
 
   // === LCDIFV2_Init(): assert SW_RESET, then release it ======================
   // Mirrors fsl_lcdifv2.c LCDIFV2_ResetRegister()'s CTRL=0x80000000 (peripheral
@@ -179,12 +183,25 @@ bool lcdifv2Begin(uint16_t **fb) {
   const uint32_t descl4 = (uint32_t)buf;
   LCDIFV2_CTRLDESCL4(0) = descl4;
 
-  // RGB565 format + enable the layer DMA (mirrors SetLayerBufferConfig's BPP
-  // field + EnableLayer(), condensed into one write since CTRLDESCL5 starts
-  // at 0 and v1 uses neither blend nor safety-check bits). This is the
-  // *persistent* layer-0 config -- SHADOW_LOAD_EN is deliberately NOT folded
-  // in here; see below.
+  // RGB565 format + SAFETY_EN + enable the layer DMA (mirrors
+  // SetLayerBufferConfig's BPP field + its mandatory SAFETY_EN, then
+  // EnableLayer(), condensed into one write since CTRLDESCL5 starts at 0 and
+  // v1 uses no blending). This is the *persistent* layer-0 config --
+  // SHADOW_LOAD_EN is deliberately NOT folded in here; see below.
+  //
+  // SAFETY_EN is NOT optional here (Task-14 HW root cause of the backlit-white
+  // panel). The layer leaves AB_MODE at its POR default 0b00 = "No alpha
+  // Blending", and the i.MX RT1170 RM (rev.5, CTRLDESCL5 AB_MODE field table)
+  // states that case as "The SAFETY_EN bit need set to 1". NXP's
+  // LCDIFV2_SetLayerBufferConfig() enforces exactly this: `if (AB_MODE == 0)
+  // reg |= SAFETY_EN`. Omitting it leaves an invalid single-opaque-layer
+  // config whose display FIFO underruns every frame (LCDIFV2_INT_STATUS_D0
+  // [UNDERRUN] re-latches; sync still emitted so the panel is backlit but
+  // shows no valid pixels = white). Setting SAFETY_EN is the fix -- it was NOT
+  // a SEMC bandwidth / AXI-QoS / framebuffer-alignment problem (all three were
+  // ruled out on HW first; see the memory note rt1176-rpi-display-hw-bringup).
   const uint32_t descl5_cfg = LCDIFV2_CTRLDESCL5_BPP(LCDIFV2_CTRLDESCL5_BPP_RGB565) |
+                              LCDIFV2_CTRLDESCL5_SAFETY_EN |
                               LCDIFV2_CTRLDESCL5_EN;
   LCDIFV2_CTRLDESCL5(0) = descl5_cfg;
   // Trigger the shadow load LAST, once the descriptor is fully programmed
