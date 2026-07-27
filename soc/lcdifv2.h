@@ -51,7 +51,8 @@
 #include <Arduino.h>
 #if defined(__IMXRT1176__)
 
-// lcdifv2Begin() - allocate the 800x480 RGB565 framebuffer in SDRAM
+// lcdifv2Begin() - allocate the PANEL_WIDTH x PANEL_HEIGHT RGB565 framebuffer
+// (PANEL_FB_BYTES, from the selected panel's panel_config.h) in SDRAM
 // (extmem_malloc) and bring up LCDIFv2: SW_RESET, DISP_SIZE, H/V sync
 // timing, the layer-0 descriptor (buffer addr / pitch / RGB565 format /
 // enable / shadow-load), then DISP_ON. *fb is set to the allocated buffer

@@ -66,7 +66,7 @@
 #include <Arduino.h>
 #if defined(__IMXRT1176__)
 
-// mipiDsiBegin() - bring up the MIPI-DSI host for the RPi 7" panel, INCLUDING
+// mipiDsiBegin() - bring up the MIPI-DSI host for the SELECTED panel, INCLUDING
 // the SoC-level display-interface plumbing that block is dead without.  Runs
 // BOARD_InitDisplayInterface()'s sequence in NXP's order, in five phases:
 //   1. VIDEO_MUX ungated (LPCG136) + VID_MUX_CTRL.SET = MIPI_DSI_SEL (DPI fed
@@ -83,10 +83,13 @@
 // before that (the register file and the PLL live in them; RM 49.3.7).  All
 // three GPR62 accesses are read-modify-write (the POR value carries D-PHY trim
 // defaults in bits 13:0).
-// Takes no arguments: the panel geometry, lane count and clock plan are fixed
-// v1 constants (see the .cpp), sized from NXP's validated RPi-7" modeline --
-// the same one lcdifv2.cpp programs and display_clock.cpp's ROOT70 is tuned
-// for.  Returns true iff the D-PHY reported LOCK within the spin cap, the PLL
+// Takes no arguments: the panel geometry, lane count, video mode and clock plan
+// all come from the selected panel's panel_config.h -- the same header
+// lcdifv2.cpp programs its timing from and display_clock.cpp derives ROOT70
+// from, so the three cannot disagree about the panel.  The D-PHY bit rate is
+// sized from PANEL_PIXEL_CLK_HZ and PANEL_DSI_LANES, so a second panel is a new
+// config, not an edit to this file.
+// Returns true iff the D-PHY reported LOCK within the spin cap, the PLL
 // and TX are powered up (PD_PLL/PD_TX read back 0), the plumbing above reads
 // back correct (all four resets released, no other GPR62 bit disturbed, DSI
 // muxed from LCDIFv2, MIPI power domain on) and every host/DPI register read
