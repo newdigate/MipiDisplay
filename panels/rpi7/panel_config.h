@@ -62,6 +62,32 @@ constexpr uint32_t PANEL_DSI_LANES      = 1u;
 constexpr uint32_t PANEL_DSI_VIDEO_MODE = 0u;      // kDSI_DpiNonBurstWithSyncPulse
 constexpr bool     PANEL_DSI_AUTO_EOTP  = false;
 
+// === Bring-up order =========================================================
+// Does this panel's own driver have to run BEFORE the LCDIFv2 starts scanning
+// out?  The two panels this library supports want OPPOSITE answers, which is
+// why this is a panel property and not a fixed sequence in Display.cpp.  Do NOT
+// "simplify" one panel to match the other -- both orders are HW-found:
+//
+//   rpi7 (this file): NO.  This panel is driven through a TC358762 DSI->DPI
+//     BRIDGE, and the bridge gates the panel/backlight on receiving valid video
+//     sync -- configuring it with no video streaming left the panel dark
+//     (HW-found, Task 14).  So the LCDIFv2 scanout must already be RUNNING when
+//     tc358762Init() talks to it: clocks -> LCDIFv2 -> DSI host -> bridge.
+//
+//   rk055: YES -- the opposite.  That panel is NATIVE DSI (no bridge): its init
+//     travels as LP escape packets, which the host can only send during a
+//     blanking window once video is streaming, and a long command sent into
+//     live video intermittently left the APB state machine waiting forever
+//     (HW-observed ~27% of boots, always at the packet after the 59-byte gamma
+//     table; see rk055_panel_test/transcript_hw_evkb.txt).  NXP inits it before
+//     LCDIFv2 is even initialised (lcdifv2_rgb565.c:
+//     BOARD_InitDisplayInterface at :152, LCDIFV2_Init at :161,
+//     LCDIFV2_EnableLayer at :184).
+//
+// A bridge needs video to lock; a native DSI controller needs quiet to be
+// programmed.  Hence the flag.
+#define PANEL_INIT_BEFORE_SCANOUT 0
+
 // === Clock plan =============================================================
 // This panel needs the VIDEO_PLL brought up over the ANATOP AI protocol (the
 // direct-register path is dead on silicon -- see display_clock.cpp).  A future

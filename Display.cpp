@@ -18,6 +18,11 @@
 #error "panel_config.h must define exactly one PANEL_HAS_* macro"
 #endif
 #include <PXP.h>
+// Every panel must answer this one explicitly -- an #if on a missing macro would
+// silently pick the rpi7 order for a panel that never chose it.
+#ifndef PANEL_INIT_BEFORE_SCANOUT
+#error "panel_config.h must define PANEL_INIT_BEFORE_SCANOUT (0 or 1)"
+#endif
 #if defined(__IMXRT1176__)
 DisplayClass Display;
 bool DisplayClass::begin() {
@@ -35,20 +40,30 @@ bool DisplayClass::begin() {
   _clk_ok = displayClockInit();
   if (!_clk_ok) return false;     // fail-fast: no point configuring LCDIFv2/DSI without clocks
 
+  // WHERE THE SCANOUT GOES IN THIS SEQUENCE IS A PANEL PROPERTY --
+  // PANEL_INIT_BEFORE_SCANOUT (panel_config.h), which documents BOTH panels'
+  // reasons at length.  In short: the rpi7's TC358762 BRIDGE only locks once it
+  // sees valid video sync, so it needs the LCDIFv2 running first; the rk055's
+  // native HX8394 is programmed with LP escape packets, which the host can only
+  // squeeze into a blanking window once video is streaming -- doing that
+  // intermittently wedged the DSI APB state machine mid-transfer on silicon, so
+  // it needs the LCDIFv2 held back until the panel is configured.  Neither
+  // order works for both panels; do not collapse them.
+#if !PANEL_INIT_BEFORE_SCANOUT
   // Task 8: LCDIFv2 framebuffer (SDRAM) + panel-timing/layer-0 scanout
   // bring-up. _fb is populated here so fillScreen() (Task 13) and the
   // framebuffer() debug accessor have something to paint/inspect.
-  // ORDER (Task 14 HW-found): the LCDIFv2 scanout must be RUNNING (providing DPI
-  // video) before the bridge is configured -- the RPi panel gates its backlight
-  // on receiving valid video sync, and starting the bridge with no video left
-  // the panel dark.  So LCDIFv2 first, then DSI host, then the bridge.
   _lcdif_ok = lcdifv2Begin(&_fb);
   if (!_lcdif_ok) return false;   // fail-fast: no point starting DSI without a scanned-out layer
+#endif
 
   // Task 10: MIPI-DSI host bring-up — MIPI clock group, host config (lane count
   // from PANEL_DSI_LANES), D-PHY PLL/timing/power-up (bounded lock poll), DPI
-  // video-mode config.
-  // Runs AFTER lcdifv2Begin(): LCDIFv2 is the DPI source this host packetises.
+  // video-mode config.  Purely register-level: it programs the DPI input's
+  // geometry, it does not require pixels to already be arriving, which is why
+  // it can run on either side of the LCDIFv2 stage.  (NXP's own
+  // BOARD_InitDisplayInterface() runs the whole DSI host bring-up before
+  // LCDIFV2_Init() is called at all.)
   _dsi_ok = mipiDsiBegin();
   if (!_dsi_ok) return false;     // fail-fast: no link for the panel to talk over
 
@@ -57,8 +72,9 @@ bool DisplayClass::begin() {
   // so the controller is configured in-band by DSI packets carrying its own
   // command opcodes, plus three out-of-band GPIOs (power, reset, backlight)
   // that hx8394Init() drives itself.
-  // The panel driver goes LAST: the HX8394 is on the far side of the DSI link
-  // and has nothing to listen with until the host above is up.
+  // It runs AFTER mipiDsiBegin() (the HX8394 is on the far side of the DSI link
+  // and has nothing to listen with until the host is up) but BEFORE the
+  // LCDIFv2 stage below -- see PANEL_INIT_BEFORE_SCANOUT above.
   _panel_ok = hx8394Init();
   if (!_panel_ok) return false;   // fail-fast: no point returning true with the panel unconfigured
 #endif
@@ -73,11 +89,22 @@ bool DisplayClass::begin() {
   if (!_panel_ok) return false;   // fail-fast: no point returning true with the panel unconfigured
 #endif
 
-  // Every stage this panel HAS is up: [panel power ->] clocks -> LCDIFv2 ->
-  // DSI host [-> panel].  The bracketed stages exist only for a panel whose
-  // config asks for them, so what "true" attests to is per-panel by
-  // construction -- on rk055 it is the SoC chain plus the HX8394, on rpi7 it is
-  // that plus the ATtiny and the bridge.
+#if PANEL_INIT_BEFORE_SCANOUT
+  // Task 8, run LAST for this panel: LCDIFv2 framebuffer (SDRAM) +
+  // panel-timing/layer-0 scanout bring-up, i.e. the moment DPI video starts
+  // flowing.  Deliberately after the panel driver above -- see
+  // PANEL_INIT_BEFORE_SCANOUT.  _fb is still populated before begin() returns,
+  // so fillScreen() (Task 13) and the framebuffer() accessor are unaffected.
+  _lcdif_ok = lcdifv2Begin(&_fb);
+  if (!_lcdif_ok) return false;   // fail-fast: a configured panel with no scanout is still a failure
+#endif
+
+  // Every stage this panel HAS is up: [panel power ->] clocks, the LCDIFv2
+  // scanout, the DSI host [and the panel], in whichever of the two orders this
+  // panel's PANEL_INIT_BEFORE_SCANOUT asks for.  The bracketed stages exist
+  // only for a panel whose config asks for them, so what "true" attests to is
+  // per-panel by construction -- on rk055 it is the SoC chain plus the HX8394,
+  // on rpi7 it is that plus the ATtiny and the bridge.
   return true;
 }
 namespace {

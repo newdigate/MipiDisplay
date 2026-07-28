@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: MIT
  *
  * begin() runs the whole bring-up in order (panel power -> display clocks ->
- * LCDIFv2 -> MIPI-DSI host -> panel config); fillScreen() paints the SDRAM
- * framebuffer with the PXP 2D engine and waits for a scanout frame.  See
- * Display.cpp for both.
+ * ... -> panel config); WHERE the LCDIFv2 scanout stage falls in that sequence
+ * is itself a panel property -- PANEL_INIT_BEFORE_SCANOUT in panel_config.h,
+ * which documents why the two supported panels need opposite orders.
+ * fillScreen() paints the SDRAM framebuffer with the PXP 2D engine and waits
+ * for a scanout frame.  See Display.cpp for both.
  *
  * WHICH panel is a compile-time choice -- panels/<name>/panel_config.h, put on
  * the include path by import_evkb_library(MipiDisplay soc panels/<name>).  That

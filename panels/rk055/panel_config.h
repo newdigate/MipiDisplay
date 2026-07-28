@@ -105,6 +105,37 @@ constexpr uint32_t PANEL_DSI_VIDEO_MODE = 2u;      // kDSI_DpiBurst
 // as a blank panel with no diagnostic.
 constexpr bool     PANEL_DSI_AUTO_EOTP  = true;
 
+// === Bring-up order =========================================================
+// Does this panel's own driver have to run BEFORE the LCDIFv2 starts scanning
+// out?  The two panels this library supports want OPPOSITE answers, which is
+// why this is a panel property and not a fixed sequence in Display.cpp.  Do NOT
+// "simplify" one panel to match the other -- both orders are HW-found:
+//
+//   rk055 (this file): YES.  It is a NATIVE DSI panel: hx8394Init() talks to
+//     the controller with LP escape packets over the DSI APB path.  Once the
+//     LCDIFv2 is streaming DPI video the host can only fit an LP escape packet
+//     into a blanking (BLLP) window, so a long command sent into live video can
+//     be left waiting -- and the wait is silent: no FIFO error, no RX error,
+//     D-PHY still locked, the APB state machine simply never returns to idle.
+//     HW-observed on 4 of 15 boots (~27%), byte-identical every time, always at
+//     tuning index 9 (the packet right after the 59-byte 0xE0 gamma table --
+//     the longest in the sequence, so it always lands at the same phase offset;
+//     what varied was the absolute frame phase at boot, which is where the
+//     intermittency came from).  See rk055_panel_test/transcript_hw_evkb.txt.
+//     NXP has the same order: examples/driver_examples/lcdifv2/rgb565/
+//     lcdifv2_rgb565.c calls BOARD_InitDisplayInterface() -- DSI host bring-up
+//     AND the whole panel init -- at :152, only then LCDIFV2_Init() at :161,
+//     and LCDIFV2_EnableLayer(true) later still at :184.
+//
+//   rpi7: NO -- the opposite, and equally HW-found (Task 14).  That panel is
+//     driven through a TC358762 DSI->DPI BRIDGE, which gates the panel/backlight
+//     on receiving valid video sync: configuring the bridge with no video
+//     streaming left the panel dark.  It needs LCDIFv2 running FIRST.
+//
+// A bridge needs video to lock; a native DSI controller needs quiet to be
+// programmed.  Hence the flag.
+#define PANEL_INIT_BEFORE_SCANOUT 1
+
 // === Clock plan =============================================================
 // No VIDEO_PLL.  NXP sources both the pixel and escape clocks from PLL_528
 // (SYS_PLL2), which the boot ROM already has locked -- so this panel skips the
