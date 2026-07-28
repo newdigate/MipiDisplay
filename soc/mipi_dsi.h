@@ -127,6 +127,79 @@ bool mipiDsiBegin();
 bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
               const uint8_t *payload, uint32_t len);
 
+// ===========================================================================
+// dsiWrite() FAILURE REPORTING
+// ===========================================================================
+// WHY THIS EXISTS.  dsiWrite() answers with one bool, and its only callers --
+// the panel drivers -- turn that bool straight into "the panel did not come
+// up".  Seven distinct host-side faults collapse into that single bit, and on
+// silicon each one points at a DIFFERENT subsystem:
+//
+//   BUSY_ON_ENTRY  the APB state machine never went idle after the PREVIOUS
+//                  packet -- i.e. the fault is one packet upstream of the one
+//                  that reported it.  Points at the link/D-PHY draining
+//                  slower than the spin cap allows, not at this packet.
+//   NEVER_STARTED  SEND_PACKET was written but the group-1 APB-not-idle status
+//                  never asserted.  The block took the command and did
+//                  nothing: a clock/reset-domain or escape-clock question.
+//   NEVER_IDLE     the transfer started and never finished -- the far end of
+//                  the link, or the byte clock feeding it.
+//   FIFO           the TX FIFO over/underflowed: a payload-length or FIFO-fill
+//                  timing fault, i.e. the packet went out malformed.
+//   LEN/NULL/VC    caller bugs, caught before a single register is touched.
+//
+// Distinguishing those is not a nicety.  The RPi-7" bring-up lost two sessions
+// to a driver whose entire failure vocabulary was `false`, and this library's
+// convention since then (PXP.lastError(), used by Display::fillScreen()) is
+// that any operation which can fail several ways must be able to SAY which.
+// So this is a permanent part of the API, not gate scaffolding.
+//
+// The status snapshot is taken AT the failure point, before the driver
+// unwinds, because every register in it is live: PKT_STATUS and the FIFO
+// levels change as the block drains, and re-reading them from the caller would
+// sample a different machine state than the one that failed.
+enum DsiWriteError : uint8_t {
+  DSI_WRITE_OK = 0,             // the last dsiWrite() succeeded
+  DSI_WRITE_ERR_LEN,            // len > FSL_DSI_TX_MAX_PAYLOAD_BYTE (256)
+  DSI_WRITE_ERR_NULL_PAYLOAD,   // payload == nullptr with len != 0
+  DSI_WRITE_ERR_VC,             // virtualChannel != 0 (unsupported on this SoC)
+  DSI_WRITE_ERR_BUSY_ON_ENTRY,  // APB not idle when called (previous packet)
+  DSI_WRITE_ERR_NEVER_STARTED,  // SEND_PACKET written, APB-not-idle never set
+  DSI_WRITE_ERR_NEVER_IDLE,     // started, never completed within the spin cap
+  DSI_WRITE_ERR_TX_FIFO,        // PKT_STATUS TX FIFO over/underflow after send
+};
+
+// The host's state at the moment the write was decided.  Every field is a raw
+// register value or a raw loop counter -- deliberately NOT pre-interpreted, so
+// a bit this library has no name for yet still reaches the log.
+struct DsiWriteStatus {
+  DsiWriteError error;      // which of the seven (or DSI_WRITE_OK)
+  uint8_t  data_type;       // the DSI data type this call was asked to send
+  uint32_t len;             // the payload length it was asked to send
+  uint32_t pkt_status;      // DSI_APB_PKT_STATUS -- the sample the decision used
+  uint32_t irq_status;      // last DSI_APB_IRQ_STATUS  sample (group 1)
+  uint32_t irq_status2;     // last DSI_APB_IRQ_STATUS2 sample (group 2)
+  uint32_t rx_error_status; // DSI_HOST_RX_ERROR_STATUS (HS-TX/LP-RX/BTA timeouts)
+  uint32_t fifo_wr_level;   // DSI_APB_PKT_FIFO_WR_LEVEL -- TX payload words queued
+  uint32_t fifo_rd_level;   // DSI_APB_PKT_FIFO_RD_LEVEL
+  uint32_t dphy_lock;       // DSI_DPHY_LOCK -- did the PLL stay locked?
+  uint32_t entry_spins;     // spins burnt waiting for idle ON ENTRY
+  uint32_t start_spins;     // spins burnt waiting for the transfer to START
+  uint32_t idle_spins;      // spins burnt waiting for it to go idle again
+};
+
+// The status of the LAST dsiWrite() call, successful or not.  Valid from the
+// first call onwards; before that it reads DSI_WRITE_OK with everything zero.
+// Returns a reference to storage this file owns -- it is overwritten by the
+// next dsiWrite(), so a caller that wants to report a failure must do so
+// before sending anything else (which is exactly what the panel drivers'
+// fail-fast, bail-on-first-refusal structure guarantees).
+const DsiWriteStatus &dsiLastWriteStatus();
+
+// Short, stable, log-safe name for a DsiWriteError ("BUSY_ON_ENTRY", ...).
+// Never returns nullptr; an unknown value gives "UNKNOWN".
+const char *dsiWriteErrorName(DsiWriteError error);
+
 #else
 #error "mipi_dsi targets the i.MX RT1176 (__IMXRT1176__)"
 #endif

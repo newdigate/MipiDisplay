@@ -108,6 +108,63 @@
 // waits are the four fixed delays the source specifies.
 bool hx8394Init();
 
+// ===========================================================================
+// FAILURE-POINT REPORTING
+// ===========================================================================
+// WHY THIS EXISTS.  hx8394Init() has SIX early returns and they used to be
+// indistinguishable: a caller saw `false` and could not tell a GPIO direction
+// bit that would not stick from the twelfth tuning command being refused.
+// Those are not variations of one problem -- the first is a pad/mux fault
+// nowhere near the DSI link, the last is a link fault at a known byte count.
+// Collapsing them cost the RPi-7" bring-up two sessions, and this library's
+// answer since then (PXP.lastError(), consumed by Display::fillScreen()) is
+// that any operation with several distinct failure modes must be able to name
+// the one it hit.  So this is a permanent part of the driver's API.
+//
+// For the tuning table the point alone is not enough: it is 21 commands, and
+// "TUNING refused" says nothing without WHICH.  The index and the opcode are
+// therefore recorded too -- the index because the table's order is
+// load-bearing (0xBD is a page select; see the block above), and the opcode
+// because an index alone would silently re-point at a different command the
+// moment the table is edited.  Together they are self-checking.
+//
+// The DSI-host reason behind a refused packet is NOT duplicated here.  It
+// lives in dsiLastWriteStatus() (mipi_dsi.h), which the failing dsiWrite()
+// filled in before returning, and which is still valid on this path because
+// this driver bails at the FIRST refusal and sends nothing afterwards.  A
+// caller reporting a failure reads both: this says WHICH packet, that says
+// WHY the host refused it.
+enum Hx8394Error : uint8_t {
+  HX8394_OK = 0,           // the last hx8394Init() succeeded
+  HX8394_ERR_GPIO,         // panelGpioBegin(): a GDIR bit did not read back
+  HX8394_ERR_SETEXTC,      // the B9 FF 83 94 unlock was refused
+  HX8394_ERR_SETMIPI,      // the BA .. lane-count command was refused
+  HX8394_ERR_TUNING,       // a tuning command was refused -- see index/opcode
+  HX8394_ERR_SLEEP_OUT,    // DCS 0x11 exit_sleep_mode was refused
+  HX8394_ERR_DISPLAY_ON,   // DCS 0x29 set_display_on was refused
+};
+
+// Which of the six points the last hx8394Init() stopped at (HX8394_OK if it
+// did not stop).  Before the first call this reads HX8394_OK.
+Hx8394Error hx8394LastError();
+
+// For HX8394_ERR_TUNING: the 0-based index into the 21-entry tuning table.
+// HX8394_NO_INDEX for every other error and for success -- the tuning table is
+// the only failure point with an index, and returning 0 there would be
+// indistinguishable from "the first tuning command".
+constexpr uint8_t HX8394_NO_INDEX = 0xFFu;
+uint8_t hx8394LastErrorIndex();
+
+// The opcode (payload byte 0) of the command that was refused: 0xB9 for
+// SETEXTC, 0xBA for SETMIPI, the table entry's opcode for TUNING, 0x11/0x29
+// for the two DCS commands, and 0x00 for HX8394_ERR_GPIO (no packet was sent)
+// and for success.
+uint8_t hx8394LastErrorOpcode();
+
+// Short, stable, log-safe name for an Hx8394Error ("TUNING", ...).  Never
+// returns nullptr; an unknown value gives "UNKNOWN".
+const char *hx8394ErrorName(Hx8394Error error);
+
 #else
 #error "hx8394 targets the i.MX RT1176 (__IMXRT1176__)"
 #endif

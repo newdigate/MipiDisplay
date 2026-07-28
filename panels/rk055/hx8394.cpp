@@ -147,6 +147,10 @@ constexpr uint32_t TUNING_LEN = sizeof(TUNING) / sizeof(TUNING[0]);
 // inspects them -- would notice the table being one entry short.
 static_assert(TUNING_LEN == 21,
               "the transcribed fsl_hx8394.c table is twenty-one commands");
+// hx8394LastErrorIndex() reports the failing index as a uint8_t and reserves
+// 0xFF for "no index", so the table may never grow past 255 entries.
+static_assert(TUNING_LEN < 255u,
+              "the tuning index must fit a uint8_t alongside HX8394_NO_INDEX");
 
 // Every payload must fit dsiWrite()'s 256-byte TX FIFO
 // (FSL_DSI_TX_MAX_PAYLOAD_BYTE, mipi_dsi.h), and every entry must carry at
@@ -176,12 +180,59 @@ bool sendDcs(uint8_t cmd) {
   return dsiWrite(0, DT_DCS_SHORT_WRITE_0P, &cmd, 1);
 }
 
+// --- Failure-point record ---------------------------------------------------
+// See hx8394.h for why one bool was not enough.  Held at file scope rather than
+// returned through hx8394Init()'s signature so the accessor can be added
+// without changing the call, which Display.cpp and the QEMU/HW gates share.
+Hx8394Error g_last_error  = HX8394_OK;
+uint8_t     g_last_index  = HX8394_NO_INDEX;
+uint8_t     g_last_opcode = 0u;
+
+// Record the point hx8394Init() stopped at.  Always returns false, so each
+// failure site stays a single `return fail(...)` line and cannot record a
+// failure while accidentally continuing.
+//
+// `opcode` is passed rather than derived: at the GPIO site no packet exists to
+// take one from, and at the two DCS sites the opcode is the whole payload.
+bool fail(Hx8394Error error, uint8_t opcode, uint8_t index = HX8394_NO_INDEX) {
+  g_last_error  = error;
+  g_last_opcode = opcode;
+  g_last_index  = index;
+  return false;
+}
+
 }  // namespace
 
+Hx8394Error hx8394LastError()       { return g_last_error; }
+uint8_t     hx8394LastErrorIndex()  { return g_last_index; }
+uint8_t     hx8394LastErrorOpcode() { return g_last_opcode; }
+
+const char *hx8394ErrorName(Hx8394Error error) {
+  switch (error) {
+    case HX8394_OK:             return "OK";
+    case HX8394_ERR_GPIO:       return "GPIO";
+    case HX8394_ERR_SETEXTC:    return "SETEXTC";
+    case HX8394_ERR_SETMIPI:    return "SETMIPI";
+    case HX8394_ERR_TUNING:     return "TUNING";
+    case HX8394_ERR_SLEEP_OUT:  return "SLEEP_OUT";
+    case HX8394_ERR_DISPLAY_ON: return "DISPLAY_ON";
+  }
+  // Unreachable through the enum, but a corrupted value must still print
+  // something rather than index off the end of a table.
+  return "UNKNOWN";
+}
+
 bool hx8394Init() {
+  // Clear the record for THIS attempt, so a second call after a failure cannot
+  // report the first call's failure point.
+  g_last_error  = HX8394_OK;
+  g_last_index  = HX8394_NO_INDEX;
+  g_last_opcode = 0u;
+
   // The three out-of-band pins, all left low: power off, reset asserted,
   // backlight off.  Everything below sequences up from that resting state.
-  if (!panelGpioBegin()) return false;
+  // No packet has been sent at this point, so there is no opcode to name.
+  if (!panelGpioBegin()) return fail(HX8394_ERR_GPIO, 0x00u);
 
   panelPower(true);
   delay(DELAY_POWER_MS);
@@ -197,23 +248,35 @@ bool hx8394Init() {
   // UNCONDITIONALLY FIRST.  Nothing above sent a packet, and nothing may be
   // inserted before this line: until the unlock lands the controller ignores
   // every manufacturer command that follows.
-  if (!sendCmd(SETEXTC, sizeof(SETEXTC))) return false;
+  if (!sendCmd(SETEXTC, sizeof(SETEXTC))) {
+    return fail(HX8394_ERR_SETEXTC, SETEXTC[0]);
+  }
 
   // Tell the panel the lane count the host is actually driving.
-  if (!sendCmd(SETMIPI, sizeof(SETMIPI))) return false;
+  if (!sendCmd(SETMIPI, sizeof(SETMIPI))) {
+    return fail(HX8394_ERR_SETMIPI, SETMIPI[0]);
+  }
 
   for (uint32_t i = 0; i < TUNING_LEN; i++) {
     // Bail on the FIRST failure: the table is page-select ordered, so pushing
     // later commands past a dropped one writes them to whichever page the
     // panel happens to be on -- a state the source never describes.
-    if (!sendCmd(TUNING[i].bytes, TUNING[i].len)) return false;
+    if (!sendCmd(TUNING[i].bytes, TUNING[i].len)) {
+      // Both the index AND the opcode, so the report survives a table edit:
+      // an index alone would silently re-point at a different command.
+      return fail(HX8394_ERR_TUNING, TUNING[i].bytes[0], (uint8_t)i);
+    }
   }
 
-  if (!sendDcs(DCS_EXIT_SLEEP_MODE)) return false;
+  if (!sendDcs(DCS_EXIT_SLEEP_MODE)) {
+    return fail(HX8394_ERR_SLEEP_OUT, DCS_EXIT_SLEEP_MODE);
+  }
   // The controller's power-on/charge-pump settling time.  Issuing display_on
   // early lands it on a panel still leaving sleep.
   delay(DELAY_SLEEP_OUT_MS);
-  if (!sendDcs(DCS_SET_DISPLAY_ON)) return false;
+  if (!sendDcs(DCS_SET_DISPLAY_ON)) {
+    return fail(HX8394_ERR_DISPLAY_ON, DCS_SET_DISPLAY_ON);
+  }
 
   // LAST, and only now.  Every packet above was accepted, so the panel is
   // configured and scanning; lighting it any earlier would produce a lit,

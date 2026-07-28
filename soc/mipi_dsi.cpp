@@ -748,10 +748,78 @@ bool mipiDsiBegin() {
          (CCM_CLOCK_GROUP1_CONTROL == mipi_group_ctrl);
 }
 
+namespace {
+
+// The last dsiWrite()'s outcome + the host status behind it.  See the
+// "dsiWrite() FAILURE REPORTING" block in mipi_dsi.h for why one bool is not
+// enough.  Zero-initialised, so a caller that asks before the first write gets
+// DSI_WRITE_OK with an all-zero snapshot rather than garbage.
+DsiWriteStatus g_last_write{};
+
+// Record WHY a dsiWrite() is about to return false, snapshotting the host's
+// status registers at the failure point.  Always returns false, so the failure
+// sites read `return dsiWriteFail(...)` and stay one line each.
+//
+// `pkt_status` is passed in rather than read here because the two late failure
+// sites decide on a sample they already took -- PKT_STATUS is live, and a
+// second read would describe a different machine state than the one that
+// failed (the whole reason the snapshot exists).
+//
+// The extra reads below happen ONLY on the failure path, so the success path
+// is untouched: no register access is added to a working transfer.  That
+// matters for DSI_HOST_RX_ERROR_STATUS in particular -- the SDK treats it as a
+// sticky error latch it consumes while polling, so reading it is not
+// guaranteed side-effect-free, and this driver is finished with the transfer
+// by the time it gets here.
+bool dsiWriteFail(DsiWriteError error, uint32_t pkt_status) {
+  g_last_write.error           = error;
+  g_last_write.pkt_status      = pkt_status;
+  g_last_write.rx_error_status = DSI_HOST_RX_ERROR_STATUS;
+  g_last_write.fifo_wr_level   = DSI_APB_PKT_FIFO_WR_LEVEL;
+  g_last_write.fifo_rd_level   = DSI_APB_PKT_FIFO_RD_LEVEL;
+  // Did the D-PHY PLL stay locked?  mipiDsiBegin() proved it locked ONCE; a
+  // link that dies mid-init drops this bit, and nothing else in the failure
+  // taxonomy would distinguish that from a packet-level fault.
+  g_last_write.dphy_lock       = DSI_DPHY_LOCK;
+  return false;
+}
+
+}  // namespace
+
+const DsiWriteStatus &dsiLastWriteStatus() { return g_last_write; }
+
+const char *dsiWriteErrorName(DsiWriteError error) {
+  switch (error) {
+    case DSI_WRITE_OK:                return "OK";
+    case DSI_WRITE_ERR_LEN:           return "LEN";
+    case DSI_WRITE_ERR_NULL_PAYLOAD:  return "NULL_PAYLOAD";
+    case DSI_WRITE_ERR_VC:            return "VC";
+    case DSI_WRITE_ERR_BUSY_ON_ENTRY: return "BUSY_ON_ENTRY";
+    case DSI_WRITE_ERR_NEVER_STARTED: return "NEVER_STARTED";
+    case DSI_WRITE_ERR_NEVER_IDLE:    return "NEVER_IDLE";
+    case DSI_WRITE_ERR_TX_FIFO:       return "TX_FIFO";
+  }
+  // Not reachable through the enum, but a corrupted/extended value must still
+  // print something rather than index off the end of a table.
+  return "UNKNOWN";
+}
+
 bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
               const uint8_t *payload, uint32_t len) {
-  if (len > DSI_TX_MAX_PAYLOAD_BYTE) return false;   // FSL_DSI_TX_MAX_PAYLOAD_BYTE
-  if (len != 0u && payload == nullptr) return false;
+  // Reset the failure record for THIS call.  Everything below either overwrites
+  // it via dsiWriteFail() or leaves DSI_WRITE_OK standing at the successful
+  // return.  The request itself (type + length) is recorded up front so a log
+  // line can name the packet that failed without the caller re-deriving it.
+  g_last_write = DsiWriteStatus{};
+  g_last_write.data_type = dataType;
+  g_last_write.len       = len;
+
+  if (len > DSI_TX_MAX_PAYLOAD_BYTE) {   // FSL_DSI_TX_MAX_PAYLOAD_BYTE
+    return dsiWriteFail(DSI_WRITE_ERR_LEN, DSI_APB_PKT_STATUS);
+  }
+  if (len != 0u && payload == nullptr) {
+    return dsiWriteFail(DSI_WRITE_ERR_NULL_PAYLOAD, DSI_APB_PKT_STATUS);
+  }
   // PKT_CONTROL[17:16] is documented "Reserved" for THIS part (RM 49.7.3.3.4);
   // the virtual-channel encoding in that field comes from NXP's LEGACY flat
   // mipi_dsi driver, not from this SoC's register definition.  vc = 0 (the only
@@ -759,7 +827,9 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
   // evkbmimxrt1170 panel sets) writes zeroes there either way, so it is
   // harmless -- but anything else would be writing a reserved field on a
   // guess, so reject it rather than pretend to support it.
-  if (virtualChannel != 0u) return false;
+  if (virtualChannel != 0u) {
+    return dsiWriteFail(DSI_WRITE_ERR_VC, DSI_APB_PKT_STATUS);
+  }
 
   // Wait for the APB state machine to go idle before touching PKT_CONTROL --
   // DSI_TransferBlocking()'s first step, but BOUNDED.
@@ -768,7 +838,15 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
          ++spins < APB_IDLE_SPIN_CAP) {
     // spin until idle or the cap trips
   }
-  if ((DSI_APB_PKT_STATUS & DSI_APB_PKT_STATUS_NOT_IDLE) != 0u) return false;
+  // Recorded whether or not this succeeds: a NON-ZERO entry spin count on an
+  // otherwise-successful write means the PREVIOUS packet was still draining,
+  // which is the early warning that precedes a BUSY_ON_ENTRY failure.
+  g_last_write.entry_spins = spins;
+  if ((DSI_APB_PKT_STATUS & DSI_APB_PKT_STATUS_NOT_IDLE) != 0u) {
+    // The block never went idle after the PREVIOUS packet.  The fault is one
+    // packet UPSTREAM of the one being reported -- see mipi_dsi.h.
+    return dsiWriteFail(DSI_WRITE_ERR_BUSY_ON_ENTRY, DSI_APB_PKT_STATUS);
+  }
 
   uint32_t word_count;   // SDK spelling: wordCount in DSI_PrepareApbTransfer()
   if (len <= 2u) {
@@ -822,14 +900,26 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
   spins = 0u;
   bool started = false;
   while (++spins < APB_IDLE_SPIN_CAP) {
-    (void)DSI_APB_IRQ_STATUS2;
+    // Both statuses are recorded from the reads this loop ALREADY performs.
+    // They must not be re-read for the log: these registers are read-to-clear
+    // (DSI_GetAndClearInterruptStatus() is a plain read), so an extra read at
+    // the failure site would consume a latched bit and could report a state
+    // the loop never saw.
+    g_last_write.irq_status2 = DSI_APB_IRQ_STATUS2;
     const uint32_t irq_g1 = DSI_APB_IRQ_STATUS;
+    g_last_write.irq_status = irq_g1;
     if ((irq_g1 & DSI_INT_GROUP1_APB_NOT_IDLE) != 0u) {
       started = true;
       break;
     }
   }
-  if (!started) return false;
+  g_last_write.start_spins = spins;
+  if (!started) {
+    // SEND_PACKET was written and the block never left idle.  It accepted the
+    // command and did nothing -- a clock/reset-domain question, not a
+    // packet-content one.
+    return dsiWriteFail(DSI_WRITE_ERR_NEVER_STARTED, DSI_APB_PKT_STATUS);
+  }
 
   // Wait for the transfer to finish -- BOUNDED.  DSI_TransferBlocking() polls
   // the same PKT_STATUS NOT_IDLE bit (and separately watches RX_ERROR_STATUS
@@ -843,15 +933,29 @@ bool dsiWrite(uint8_t virtualChannel, uint8_t dataType,
   // One read, then every decision off that single sample (the register is
   // live; re-reading it per test could mix two different states).
   const uint32_t pkt_status = DSI_APB_PKT_STATUS;
-  if ((pkt_status & DSI_APB_PKT_STATUS_NOT_IDLE) != 0u) return false;
+  g_last_write.idle_spins = spins;
+  g_last_write.pkt_status = pkt_status;
+  if ((pkt_status & DSI_APB_PKT_STATUS_NOT_IDLE) != 0u) {
+    // The transfer STARTED and never finished: the link, or the byte clock
+    // feeding it -- distinct from NEVER_STARTED above, which is the block not
+    // moving at all.
+    return dsiWriteFail(DSI_WRITE_ERR_NEVER_IDLE, pkt_status);
+  }
   // TX FIFO over/underflow: the packet went out malformed (or not at all).
   // fsl_mipi_dsi.h kDSI_ApbTxOverflow / kDSI_ApbTxUnderflow, PKT_STATUS bits
   // 3 and 4 (RM 49.7.3.5.4: "[3] - Tx FIFO overflow", "[4] - Tx FIFO
   // underflow").  The SDK's blocking path never checks these; a gate
   // that silently ignores a corrupted bridge-init packet is exactly the kind of
   // false green Task 12 must not inherit.
-  return (pkt_status & (DSI_APB_PKT_STATUS_TX_OVERFLOW |
-                        DSI_APB_PKT_STATUS_TX_UNDERFLOW)) == 0u;
+  if ((pkt_status & (DSI_APB_PKT_STATUS_TX_OVERFLOW |
+                     DSI_APB_PKT_STATUS_TX_UNDERFLOW)) != 0u) {
+    return dsiWriteFail(DSI_WRITE_ERR_TX_FIFO, pkt_status);
+  }
+  // g_last_write.error is still DSI_WRITE_OK from the reset at entry, and the
+  // spin counters recorded along the way stay valid: a successful write that
+  // needed most of its spin budget is the signal that the NEXT one is about to
+  // fail, and this is the only place that is visible.
+  return true;
 }
 
 #endif
