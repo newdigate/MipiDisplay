@@ -11,6 +11,10 @@
 #if PANEL_HAS_RPI7
 #include "rpi_attiny.h"
 #include "tc358762.h"
+#elif PANEL_HAS_RK055
+// M2 adds panel_gpio.h + hx8394.h here.  Until then this panel has no
+// out-of-band driver to include: its bring-up is clocks -> LCDIFv2 -> DSI host,
+// all of which live in soc/.
 #else
 #error "panel_config.h must define exactly one PANEL_HAS_* macro"
 #endif
@@ -42,11 +46,20 @@ bool DisplayClass::begin() {
   _lcdif_ok = lcdifv2Begin(&_fb);
   if (!_lcdif_ok) return false;   // fail-fast: no point starting DSI without a scanned-out layer
 
-  // Task 10: MIPI-DSI host bring-up — MIPI clock group, host config (1 lane),
-  // D-PHY PLL/timing/power-up (bounded lock poll), DPI video-mode config.
+  // Task 10: MIPI-DSI host bring-up — MIPI clock group, host config (lane count
+  // from PANEL_DSI_LANES), D-PHY PLL/timing/power-up (bounded lock poll), DPI
+  // video-mode config.
   // Runs AFTER lcdifv2Begin(): LCDIFv2 is the DPI source this host packetises.
   _dsi_ok = mipiDsiBegin();
-  if (!_dsi_ok) return false;     // fail-fast: no link for the bridge to talk over
+  if (!_dsi_ok) return false;     // fail-fast: no link for the panel to talk over
+
+#if PANEL_HAS_RK055
+  // M2: hx8394Init() lands here.  M1 deliberately proves only the SoC chain,
+  // and a gate that asserted PANEL_OK before the driver existed would be
+  // asserting nothing -- so panelOk() stays false and begin() reports success
+  // once the SoC chain is up.  M2 tightens this to require the panel too.
+  _panel_ok = false;
+#endif
 
 #if PANEL_HAS_RPI7
   // Task 12: TC358762 DSI->DPI bridge on the panel board. Configured in-band
@@ -58,7 +71,12 @@ bool DisplayClass::begin() {
   if (!_panel_ok) return false;   // fail-fast: no point returning true with the panel unconfigured
 #endif
 
-  return true;           // every stage up: ATtiny -> clocks -> LCDIFv2 -> DSI host -> panel
+  // Every stage this panel HAS is up: [panel power ->] clocks -> LCDIFv2 ->
+  // DSI host [-> panel].  The bracketed stages exist only for a panel whose
+  // config asks for them, so what "true" attests to is per-panel by
+  // construction -- on rk055 (M1) it is the SoC chain, on rpi7 it is that plus
+  // the ATtiny and the bridge.
+  return true;
 }
 namespace {
 // Bound for the scanout wait below.  At the modeline's 59.999 Hz
