@@ -270,21 +270,30 @@ bool displayClockInit() {
   //
   // SYS_PLL2_CTRL @ ANADIG 0x40C84240 (ANADIG_PLL base 0x40C84000 + offset
   // 0x240, mcuxsdk devices/RT/RT1170/periph/PERI_ANADIG_PLL.h; the same address
-  // startup.c reads).  Bit layout per that header --
-  //   SYS_PLL2_STABLE bit 29 (mask 0x20000000)
-  //   SYS_PLL2_GATE   bit 30 (mask 0x40000000)
-  //   BYPASS          bit 16 (mask 0x00010000)
-  // Bit 16, NOT bit 0: that exact misread is what put a wrong "SYS_PLL3 is
-  // BYPASSED on this board" claim into cores/imxrt1176/startup.c (these CTRL
-  // registers have no field at bit 0 at all, so the test silently passed on a
-  // register that happened to read 0 there), corrected in cores commit afff78a.
+  // startup.c reads).  The three bits are NAMED below, not spelled as bare
+  // shifts at the point of use, precisely because of what the naming prevents:
+  // BYPASS is bit 16, NOT bit 0, and that exact misread is what put a wrong
+  // "SYS_PLL3 is BYPASSED on this board" claim into cores/imxrt1176/startup.c
+  // (these CTRL registers have no field at bit 0 at all, so the test silently
+  // passed on a register that happened to read 0 there), corrected in cores
+  // commit afff78a.  A warning the code does not spell out is a warning the
+  // next edit can walk straight past, so the comment and the condition are
+  // welded to the same tokens -- as startup.c's own guard does.
   //
-  // Which PLL this is: the roots' PANEL_ROOT7n_*_MUX select it.  panel_config.h
-  // carries the static_assert that pins those muxes to the source checked here,
-  // so a future mux change cannot leave this verifying the wrong PLL.
+  // Which PLL this is: the roots' PANEL_ROOT7n_*_MUX select it, and
+  // display_clock.h static_asserts those muxes against the PLL checked here, so
+  // a future mux change cannot leave this verifying a PLL the panel does not
+  // use.  Note the LIMIT of this check: it proves SYS_PLL2 is RUNNING, not that
+  // it runs at DISPLAY_SYS_PLL2_HZ.  The frequency is fixed by the part (a
+  // fixed-MFI integer PLL, fsl_clock.h SYS_PLL2_FREQ), so there is nothing to
+  // mis-tune -- but it does mean the derived pixel/escape frequencies stay
+  // compile-time claims, HW-confirmed on the panel, exactly as on the PLL path.
   volatile uint32_t *const sys_pll2_ctrl = (volatile uint32_t *)0x40C84240u;
+  constexpr uint32_t PLL_BYPASS = (1u << 16);   // BYPASS_MASK          0x00010000
+  constexpr uint32_t PLL_STABLE = (1u << 29);   // SYS_PLL2_STABLE_MASK 0x20000000
+  constexpr uint32_t PLL_GATE   = (1u << 30);   // SYS_PLL2_GATE_MASK   0x40000000
   const uint32_t p2 = *sys_pll2_ctrl;
-  const bool lock = !(p2 & (1u << 30)) && !(p2 & (1u << 16)) && (p2 & (1u << 29));
+  const bool lock = !(p2 & PLL_GATE) && !(p2 & PLL_BYPASS) && (p2 & PLL_STABLE);
 #endif
 
   // === CCM clock roots: LCDIFv2 pixel + MIPI D-PHY ref + MIPI escape ======

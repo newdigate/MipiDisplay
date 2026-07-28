@@ -33,8 +33,12 @@
  * is arithmetically impossible through this SoC's DSI host; see the
  * "DPI H-TIMING" block in mipi_dsi.cpp.)
  *
- * The pixel clock that goes with this modeline lives in display_clock.h, which
- * cross-checks the two against each other at compile time.
+ * The pixel clock that goes with this modeline lives in the "Clock plan" block
+ * below, next to the root divider that produces it -- the two were chosen
+ * together and are only meaningful together.  soc/display_clock.h owns the
+ * VIDEO_PLL config they hang off and cross-checks all of it at compile time:
+ * the pixel clock against the PLL and divider, and the resulting refresh rate
+ * against this modeline.
  */
 #pragma once
 #include <Arduino.h>
@@ -164,6 +168,12 @@ static_assert(PANEL_HEIGHT <= 0x3FFFu,
 // (uint16_t, PXP.h).  Either would truncate silently.
 static_assert(PANEL_PITCH_BYTES <= 0xFFFFu,
               "pitch must fit LCDIFV2_CTRLDESCL3[PITCH] and PXPSurface::pitch (both 16-bit)");
+
+// 1600 is already a multiple of 32, so the SDK's FRAME_BUFFER_ALIGN of 32 costs
+// no padding and the pitch stays equal to the active width in bytes -- which
+// the flat FB_SUM walk in the gate depends on.
+static_assert(PANEL_PITCH_BYTES % 32u == 0u,
+              "pitch must be 32-byte aligned so the scanout stride needs no padding");
 
 #else
 #error "panel_config (rpi7) targets the i.MX RT1176 (__IMXRT1176__)"

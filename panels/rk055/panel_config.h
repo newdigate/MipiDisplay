@@ -87,7 +87,12 @@ static_assert(PANEL_VFP <= 0x1FFu && PANEL_VSW <= 0x1FFu && PANEL_VBP <= 0x1FFu,
               "LCDIFv2 vertical blanking fields are 9-bit");
 static_assert(PANEL_VFP <= 0xFFu && PANEL_VBP <= 0xFFu, "DSI DPI VFP/VBP are 8-bit");
 static_assert(PANEL_HEIGHT <= 0x3FFFu, "DSI DPI VACTIVE is 14-bit");
-static_assert(PANEL_PITCH_BYTES <= 0xFFFFu, "CTRLDESCL3[PITCH] is 16-bit");
+// The stride has to survive TWO 16-bit fields, not one: LCDIFv2's
+// CTRLDESCL3[PITCH] (what the scanout DMA strides by) and PXPSurface::pitch
+// (uint16_t, PXP.h -- what Display::fillScreen()'s PXP fill strides by).
+// Either would truncate silently, and a sheared picture is the symptom.
+static_assert(PANEL_PITCH_BYTES <= 0xFFFFu,
+              "pitch must fit LCDIFV2_CTRLDESCL3[PITCH] and PXPSurface::pitch (both 16-bit)");
 
 // === DSI link parameters ====================================================
 // Two data lanes (DEMO_MIPI_DSI_LANE_NUM = 2 for every non-RPi panel).
@@ -109,42 +114,35 @@ constexpr uint32_t PANEL_ROOT70_LCDIFV2_MUX  = 4u;  // SysPll2Out (528 MHz)
 constexpr uint32_t PANEL_ROOT71_MIPI_REF_MUX = 1u;  // Osc24MOut
 constexpr uint32_t PANEL_ROOT72_MIPI_ESC_MUX = 4u;  // SysPll2Out
 
-constexpr uint32_t PANEL_SYS_PLL2_HZ = 528000000u;
 constexpr uint32_t PANEL_ROOT70_LCDIFV2_DIV  = 9u;   // 528/9  = 58.667 MHz pixel
 constexpr uint32_t PANEL_ROOT71_MIPI_REF_DIV = 1u;   // 24 MHz D-PHY reference
 constexpr uint32_t PANEL_ROOT72_MIPI_ESC_DIV = 11u;  // 528/11 = 48 MHz escape
 
-// displayClockInit()'s no-VIDEO_PLL path verifies SYS_PLL2 directly (see
-// display_clock.cpp).  That check is only the right one while the roots
-// actually come from SYS_PLL2, so tie the two together here rather than letting
-// a future mux change silently keep checking the wrong PLL.
-static_assert(PANEL_ROOT70_LCDIFV2_MUX == 4u && PANEL_ROOT72_MIPI_ESC_MUX == 4u,
-              "the no-VIDEO_PLL lock check in display_clock.cpp verifies "
-              "SYS_PLL2; if these roots move off mux 4 that check must move too");
-
-constexpr uint32_t PANEL_PIXEL_CLK_HZ = PANEL_SYS_PLL2_HZ / PANEL_ROOT70_LCDIFV2_DIV;
-static_assert(PANEL_PIXEL_CLK_HZ == 58666666u,
-              "528 MHz / 9 = 58,666,666 Hz (integer division)");
-
-// The MIPI escape root.  mipi_dsi.cpp divides it by 3 (clock-group div0+1) to
-// get TxClkEsc and range-checks that against the 12-20 MHz band, so the value
-// has to be exported alongside the pixel clock rather than re-derived there.
+// Derived root frequencies the rest of the library consumes.  Spelled as
+// literals (rather than 528 MHz / div) so this header stays free of the SoC's
+// PLL constants -- 528 MHz is a property of the PART, not of this panel, and
+// lives once in soc/display_clock.h as DISPLAY_SYS_PLL2_HZ.  That file
+// static_asserts both values below against it, so a divider edit on either side
+// fails the BUILD; the literals cannot drift.  (Same shape as the rpi7 config,
+// which does this against DISPLAY_VIDEO_PLL_HZ.)
+//
+// The escape root has to be exported alongside the pixel clock rather than
+// re-derived in mipi_dsi.cpp, which divides it by 3 (clock-group div0+1) to get
+// TxClkEsc and range-checks that against the 12-20 MHz band.
 // BOARD_InitMipiDsiClock()'s own comment states the intent: "RxClkEsc = 528MHz
 // / 11 = 48MHz", "TxClkEsc = 528MHz / 11 / 4 = 16MHz" (the code divides by 3,
 // not 4 -- .div0 = 2 means divide-by-3 -- which is what actually lands on the
 // 16 MHz the comment claims).
-constexpr uint32_t PANEL_ESC_ROOT_CLK_HZ =
-    PANEL_SYS_PLL2_HZ / PANEL_ROOT72_MIPI_ESC_DIV;
-static_assert(PANEL_ESC_ROOT_CLK_HZ == 48000000u,
-              "528 MHz / 11 = 48 MHz escape root (BOARD_InitMipiDsiClock)");
+constexpr uint32_t PANEL_PIXEL_CLK_HZ    = 58666666u;  // 528,000,000 / 9 (integer division)
+constexpr uint32_t PANEL_ESC_ROOT_CLK_HZ = 48000000u;  // 528,000,000 / 11
 
-// 58,666,666 / (762 * 1312) = 58.68 Hz.  Not 60: NXP's divider choice trades
-// exact 60 Hz for an integer divide off a PLL that is already up.  Recorded
-// here so nobody "fixes" it later thinking it is a mistake.
-constexpr uint32_t PANEL_REFRESH_MILLIHZ =
-    (uint32_t)(((uint64_t)PANEL_PIXEL_CLK_HZ * 1000u) / (PANEL_HTOTAL * PANEL_VTOTAL));
-static_assert(PANEL_REFRESH_MILLIHZ > 58000u && PANEL_REFRESH_MILLIHZ < 59000u,
-              "this modeline + divider should land at ~58.7 Hz");
+// Refresh rate: 58,666,666 / (762 * 1312) = 58.68 Hz.  NOT 60 -- NXP's divider
+// choice trades exact 60 Hz for an integer divide off a PLL that is already up.
+// Recorded here so nobody "fixes" it later thinking it is a mistake.  The value
+// itself is computed once, in soc/display_clock.h as DISPLAY_REFRESH_MILLIHZ,
+// which asserts it lands in a plausible band; it is not restated here because
+// this header cannot see that one (display_clock.h includes THIS file, not the
+// reverse) and a second copy of the formula is exactly what this split is for.
 
 #else
 #error "panel_config (rk055) targets the i.MX RT1176 (__IMXRT1176__)"

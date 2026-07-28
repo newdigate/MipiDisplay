@@ -52,10 +52,25 @@
 #if defined(__IMXRT1176__)
 
 // === Clock sources ==========================================================
+// SoC/board facts, identical for every panel on this part -- so they live here
+// and a panel config derives from them rather than restating them.
+//
 // The board's 24 MHz crystal (BOARD_XTAL0_CLK_HZ in the SDK board files).  It
 // is both the VIDEO PLL's input reference and -- routed through ROOT71 -- the
 // MIPI D-PHY PLL's reference.
 constexpr uint32_t DISPLAY_OSC_24M_HZ = 24000000u;
+
+// SYS_PLL2 ("PLL_528"), which the boot ROM brings up before any firmware runs.
+// A panel plan that avoids the VIDEO_PLL sources its display roots from this
+// instead.  Its frequency is FIXED by the part, not chosen: mcuxsdk
+// devices/RT/RT1170/MIMXRT1176/drivers/fsl_clock.h defines
+//     SYS_PLL2_FREQ = XTAL_FREQ * SYS_PLL2_MFI = 24 MHz * 22
+// (a fixed-MFI integer PLL -- there is no fractional divider to retune), which
+// is written out here as that same product so the 528 stays anchored to the
+// crystal above rather than being a free-floating literal.
+constexpr uint32_t DISPLAY_SYS_PLL2_HZ = DISPLAY_OSC_24M_HZ * 22u;   // 528,000,000 Hz
+static_assert(DISPLAY_SYS_PLL2_HZ == 528000000u,
+              "SYS_PLL2 is 24 MHz * 22 = 528 MHz (fsl_clock.h SYS_PLL2_FREQ)");
 
 #if PANEL_NEEDS_VIDEO_PLL
 // === VIDEO PLL fractional-N config ==========================================
@@ -119,6 +134,30 @@ static_assert(DISPLAY_VIDEO_PLL_HZ / PANEL_ROOT70_LCDIFV2_DIV == PANEL_PIXEL_CLK
               "PANEL_PIXEL_CLK_HZ must equal VIDEO_PLL / PANEL_ROOT70_LCDIFV2_DIV");
 static_assert(DISPLAY_VIDEO_PLL_HZ / PANEL_ROOT72_MIPI_ESC_DIV == PANEL_ESC_ROOT_CLK_HZ,
               "PANEL_ESC_ROOT_CLK_HZ must equal VIDEO_PLL / PANEL_ROOT72_MIPI_ESC_DIV");
+
+#else  // !PANEL_NEEDS_VIDEO_PLL
+
+// The same weld for a panel that skips the VIDEO_PLL: it sources its display
+// roots from SYS_PLL2, so the frequencies it declares must be what SYS_PLL2
+// divided by its own dividers actually produces.
+//
+// AND -- the constraint that makes the runtime check honest -- those roots must
+// actually BE on SYS_PLL2.  displayClockInit()'s no-VIDEO_PLL path hardcodes
+// SYS_PLL2_CTRL @ 0x40C84240 as the source it verifies is alive; a panel that
+// sourced ROOT70/72 from some other PLL would sail past a check aimed at a PLL
+// it does not use.  Enforced HERE rather than in the panel config for the same
+// reason as the ROOT71 assert below: the assumption belongs to the soc/ code
+// that makes it, so it holds for EVERY panel, including ones not written yet.
+// (mux 4 = MuxSysPll2Out, fsl_clock.h kCLOCK_{LCDIFV2,MIPI_ESC}_ClockRoot_Mux*.)
+static_assert(PANEL_ROOT70_LCDIFV2_MUX == 4u && PANEL_ROOT72_MIPI_ESC_MUX == 4u,
+              "displayClockInit()'s no-VIDEO_PLL path verifies SYS_PLL2 "
+              "(0x40C84240); a panel sourcing these roots elsewhere must move "
+              "that check too");
+static_assert(DISPLAY_SYS_PLL2_HZ / PANEL_ROOT70_LCDIFV2_DIV == PANEL_PIXEL_CLK_HZ,
+              "PANEL_PIXEL_CLK_HZ must equal SYS_PLL2 / PANEL_ROOT70_LCDIFV2_DIV");
+static_assert(DISPLAY_SYS_PLL2_HZ / PANEL_ROOT72_MIPI_ESC_DIV == PANEL_ESC_ROOT_CLK_HZ,
+              "PANEL_ESC_ROOT_CLK_HZ must equal SYS_PLL2 / PANEL_ROOT72_MIPI_ESC_DIV");
+
 #endif  // PANEL_NEEDS_VIDEO_PLL
 
 // === Derived root frequencies (what the rest of the library consumes) =======
