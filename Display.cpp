@@ -163,6 +163,73 @@ bool waitScanoutFrame() {
 }
 }  // namespace
 
+// LCDIFV2_INT_STATUS_D0 bit 1 = "OUTPUT buffer underrun" (i.MX RT1170 RM rev.5
+// 48.6.1.7). W1C: clear it, wait a frame, read it back -- a latch that returns
+// means the output starved during that frame.
+void DisplayClass::sampleUnderrun(uint32_t frames) {
+  _underrun_frames = frames;
+  _underrun_count = 0;
+  for (uint32_t i = 0; i < frames; i++) {
+    LCDIFV2_INT_STATUS(0) = LCDIFV2_INT_UNDERRUN;   // W1C
+    if (!waitScanoutFrame()) break;                 // bounded; stops on a dead display
+    if (LCDIFV2_INT_STATUS(0) & LCDIFV2_INT_UNDERRUN) _underrun_count++;
+  }
+}
+
+namespace {
+// Eight bars, chosen so adjacent ones differ in more than one channel -- a
+// swapped or truncated colour channel then shows as a WRONG BAR rather than a
+// subtly wrong shade.
+constexpr uint16_t kBars[8] = {
+  0xFFFF, // white
+  0xFFE0, // yellow
+  0x07FF, // cyan
+  0x07E0, // green
+  0xF81F, // magenta
+  0xF800, // red
+  0x001F, // blue
+  0x0000, // black
+};
+}  // namespace
+
+// Paint eight vertical colour bars with a white diagonal, then wait for the
+// display to scan them out.
+//
+// CPU-drawn, not PXP: the pattern is per-pixel, and the PXP's fill/blit
+// primitives would need one op per bar plus a separate diagonal -- more code,
+// and a dependency this example does not otherwise need.  fillScreen() keeps
+// using the PXP, which is the right tool for the uniform case.
+//
+// Silent on failure for the same reason fillScreen() is: the API is void and
+// every way it can fail is observable -- the framebuffer keeps its old contents
+// (which is what the gate's FB_SUM checksums) and frameOk() reports the scanout
+// wait.
+void DisplayClass::drawTestPattern() {
+  _frame_ok = false;
+  if (!_fb) return;
+
+  const uint32_t barWidth = PANEL_WIDTH / 8u;
+  for (uint32_t y = 0; y < PANEL_HEIGHT; y++) {
+    uint16_t *row = _fb + (y * (PANEL_PITCH_BYTES / PANEL_BYTES_PER_PIXEL));
+    for (uint32_t x = 0; x < PANEL_WIDTH; x++) {
+      // Saturating index so a width that is not a multiple of 8 cannot run off
+      // the end -- 720/8 is exact, but the guard survives a reuse.
+      uint32_t bar = x / barWidth;
+      if (bar > 7u) bar = 7u;
+      row[x] = kBars[bar];
+    }
+    // One white pixel per row, sweeping left to right down the full height.
+    // Runs the other way if the image is flipped, which is the point.
+    const uint32_t dx = (uint32_t)(((uint64_t)y * PANEL_WIDTH) / PANEL_HEIGHT);
+    row[dx] = 0xFFFF;
+  }
+
+  // The CM7 D-cache is off (startup.c), so there is nothing to clean between
+  // these CPU writes and the LCDIFv2's AXI reads of the same buffer. Enabling
+  // the D-cache later would make this a coherency problem.
+  _frame_ok = waitScanoutFrame();
+}
+
 // Paint the whole framebuffer one colour with the PXP 2D engine, then wait for
 // the display to scan it out.
 //

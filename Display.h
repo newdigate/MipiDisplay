@@ -8,7 +8,8 @@
  * is itself a panel property -- PANEL_INIT_BEFORE_SCANOUT in panel_config.h,
  * which documents why the two supported panels need opposite orders.
  * fillScreen() paints the SDRAM framebuffer with the PXP 2D engine and waits
- * for a scanout frame.  See Display.cpp for both.
+ * for a scanout frame; drawTestPattern() paints a colour-bar/diagonal pattern
+ * with the CPU and does the same.  See Display.cpp for all three.
  *
  * WHICH panel is a compile-time choice -- panels/<name>/panel_config.h, put on
  * the include path by import_evkb_library(MipiDisplay soc panels/<name>).  That
@@ -48,6 +49,15 @@ class DisplayClass {
 public:
   bool begin();                     // full bring-up; false on any stage failure
   void fillScreen(uint16_t rgb565); // paint the framebuffer (via PXP) + ensure one scanout
+  // Paint eight vertical colour bars with a white diagonal, CPU-drawn, then
+  // ensure one scanout.  Deliberately NOT a solid fill: a uniform colour is
+  // indistinguishable from the LCDIFv2 emitting its safe colour after a FIFO
+  // underrun, whereas bars + diagonal make every plausible failure visually
+  // distinct -- blank output, a wrong stride (the bars shear), a wrong pixel
+  // format (the colours change), a flipped image (the diagonal runs the other
+  // way).  See Display.cpp for why this one is CPU-drawn and fillScreen() is
+  // not.
+  void drawTestPattern();
   uint16_t width()  const { return PANEL_WIDTH; }
   uint16_t height() const { return PANEL_HEIGHT; }
   uint16_t *framebuffer() const { return _fb; }   // v1 internal/debug
@@ -69,6 +79,17 @@ public:
   // running: a pixel checksum (of the buffer, or of what the virtual bridge
   // would deliver) reads the same whether the scanout is live or stopped dead.
   bool frameOk()  const { return _frame_ok; }
+  // Count of frames in which the LCDIFv2 latched an OUTPUT (TXFIFO) underrun,
+  // out of underrunFrames() sampled.
+  //
+  // PERMANENT, not a debug aid.  On the previous panel this sampler was a
+  // temporary diagnostic that got stripped at wrap; this panel moves 2.4x the
+  // bandwidth (~108 MB/s), so a silent underrun regression is the single most
+  // likely way for it to break.  It is MEANINGLESS under QEMU (no timing model)
+  // and the gate says so where it prints it.
+  uint32_t underrunCount()  const { return _underrun_count; }
+  uint32_t underrunFrames() const { return _underrun_frames; }
+  void sampleUnderrun(uint32_t frames);
 private:
   uint16_t *_fb = nullptr;
 #if PANEL_HAS_RPI7
@@ -79,6 +100,8 @@ private:
   bool _dsi_ok = false;
   bool _panel_ok = false;
   bool _frame_ok = false;
+  uint32_t _underrun_count = 0;
+  uint32_t _underrun_frames = 0;
 };
 extern DisplayClass Display;
 #else
