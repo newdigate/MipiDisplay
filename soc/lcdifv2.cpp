@@ -221,10 +221,11 @@ bool lcdifv2Begin(uint16_t **fb) {
   // this bit, when the shadow registers are loaded to the active control
   // registers" -- i.e. SHADOW_LOAD_EN is a one-shot trigger, not persisted
   // config, so it is excluded from descl5_cfg and masked out of the
-  // readback verify below (a naive == compare could spuriously fail on real
-  // HW depending on VSYNC timing; QEMU's model stores it as plain RW and
-  // never clears it, which is exactly the kind of HW-only failure mode this
-  // avoids).
+  // readback verify below (a naive == compare could spuriously fail
+  // depending on VSYNC timing.  Since qemu2 6a7e95aaac the model also
+  // latches at vsync and self-clears the bit, so BOTH sides now clear it --
+  // the mask stays because WHEN it clears is still timing the verify must
+  // not race).
   LCDIFV2_CTRLDESCL5(0) |= LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN;
 
   // Turn the display on (mirrors EnableDisplay(true), called after the
