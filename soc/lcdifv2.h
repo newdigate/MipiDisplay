@@ -83,6 +83,15 @@ void lcdifv2FlipTo(const uint16_t *fb);
 void lcdifv2VsyncArm();
 bool lcdifv2VsyncSeen();
 
+// Enable the LCDIFv2 vsync interrupt (INT_ENABLE_D0 bit 0, IRQ 55) and
+// register the ONE callback it invokes.  The ISR lives here, in the
+// controller's owner: it write-1-clears ONLY the VSYNC bit (UNDERRUN and
+// VS_BLANK share INT_STATUS and belong to other diagnostics) and then calls
+// `cb` -- WHICH RUNS IN INTERRUPT CONTEXT.  Keep it to flag work: no bus
+// traffic, no LVGL calls, no printf.  A second attach replaces the first.
+// The polled v4 primitives above never touch this path.
+void lcdifv2AttachVsyncInterrupt(void (*cb)(void));
+
 #else
 #error "lcdifv2 targets the i.MX RT1176 (__IMXRT1176__)"
 #endif

@@ -275,4 +275,25 @@ void lcdifv2FlipTo(const uint16_t *fb) {
 void lcdifv2VsyncArm()  { LCDIFV2_INT_STATUS_D0 = LCDIFV2_INT_VSYNC; }
 bool lcdifv2VsyncSeen() { return (LCDIFV2_INT_STATUS_D0 & LCDIFV2_INT_VSYNC) != 0; }
 
+static void (*volatile s_vsync_cb)(void) = nullptr;
+
+static void lcdifv2_vsync_isr() {
+  // W1C ONLY the vsync bit -- UNDERRUN/VS_BLANK share this register and are
+  // read by other diagnostics.  This is also what drops the level IRQ line.
+  LCDIFV2_INT_STATUS_D0 = LCDIFV2_INT_VSYNC;
+  void (*cb)(void) = s_vsync_cb;
+  if (cb) cb();
+}
+
+void lcdifv2AttachVsyncInterrupt(void (*cb)(void)) {
+  s_vsync_cb = cb;
+  attachInterruptVector(IRQ_LCDIFV2, lcdifv2_vsync_isr);
+  // 128 = the core's default peripheral priority (IntervalTimer's default).
+  NVIC_SET_PRIORITY(IRQ_LCDIFV2, 128);
+  NVIC_ENABLE_IRQ(IRQ_LCDIFV2);
+  // Enable LAST: no interrupt can arrive before the vector and callback are
+  // in place.
+  LCDIFV2_INT_ENABLE_D0 |= LCDIFV2_INT_VSYNC;
+}
+
 #endif
