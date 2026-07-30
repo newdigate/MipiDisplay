@@ -258,6 +258,9 @@ bool lcdifv2Begin(uint16_t **fb) {
 uint16_t *lcdifv2AllocAltFramebuffer() {
   // Mirrors lcdifv2Begin()'s allocation exactly: extmem_malloc only 4-byte
   // aligns, so over-allocate and round up to FB_ALIGN for the AXI burst fetch.
+  // CALL ONCE: there is no free path, so a repeat caller leaks the previous
+  // buffer.  The one intended caller (lvgl_mipi_panel_create_db) allocates
+  // per create; creating displays repeatedly was never in scope.
   uint8_t *raw = (uint8_t *)extmem_malloc(PANEL_FB_BYTES + FB_ALIGN);
   if (!raw) return nullptr;
   uint16_t *fb = (uint16_t *)(((uintptr_t)raw + FB_ALIGN - 1) &
@@ -274,6 +277,10 @@ void lcdifv2FlipTo(const uint16_t *fb) {
 
 void lcdifv2VsyncArm()  { LCDIFV2_INT_STATUS_D0 = LCDIFV2_INT_VSYNC; }
 bool lcdifv2VsyncSeen() { return (LCDIFV2_INT_STATUS_D0 & LCDIFV2_INT_VSYNC) != 0; }
+
+bool lcdifv2FlipLatched() {
+  return (LCDIFV2_CTRLDESCL5(0) & LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN) == 0;
+}
 
 static void (*volatile s_vsync_cb)(void) = nullptr;
 

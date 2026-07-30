@@ -83,6 +83,13 @@ void lcdifv2FlipTo(const uint16_t *fb);
 void lcdifv2VsyncArm();
 bool lcdifv2VsyncSeen();
 
+// Has the last lcdifv2FlipTo() actually LATCHED?  The hardware self-clears
+// SHADOW_LOAD_EN at the vsync that performs the load (the QEMU model does the
+// same since qemu2 6a7e95aaac), so the pulse bit still reading 1 means the
+// flip is armed but NOT yet on the glass.  ISR-safe: one Device-memory read,
+// ordered after any posted FlipTo writes to the same peripheral.
+bool lcdifv2FlipLatched();
+
 // Enable the LCDIFv2 vsync interrupt (INT_ENABLE_D0 bit 0, IRQ 55) and
 // register the ONE callback it invokes.  The ISR lives here, in the
 // controller's owner: it write-1-clears ONLY the VSYNC bit (UNDERRUN and
