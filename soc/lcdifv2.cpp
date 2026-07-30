@@ -98,6 +98,14 @@ constexpr uint32_t LINE_ORDER_RGB = 0u;
 // kDSI_Dpi{V,H}syncActiveLow config (mipi_dsi.cpp).
 constexpr uint32_t CTRL_POLARITY = LCDIFV2_CTRL_INV_VS | LCDIFV2_CTRL_INV_HS |
                                    LCDIFV2_CTRL_INV_PXCK;
+
+// ALIGNMENT: extmem_malloc only 4-byte-aligns (it returned 0x8000000C); a base
+// that unaligned makes the LCDIFv2's AXI burst fetch straddle cache-line
+// boundaries, so the scanout base is rounded up to 64 bytes -- over-allocate a
+// cache line and round up. File-scope (not local to lcdifv2Begin()) so
+// lcdifv2AllocAltFramebuffer() can mirror the same allocation exactly instead
+// of duplicating the value.
+constexpr uint32_t FB_ALIGN = 64u;
 }  // namespace
 
 bool lcdifv2Begin(uint16_t **fb) {
@@ -111,14 +119,14 @@ bool lcdifv2Begin(uint16_t **fb) {
   //
   // ALIGNMENT: extmem_malloc only 4-byte-aligns (it returned 0x8000000C); a
   // base that unaligned makes the LCDIFv2's AXI burst fetch straddle cache-line
-  // boundaries, so the scanout base is rounded up to 64 bytes -- over-allocate a
-  // cache line and round up.  (PXP writes and FB_SUM use the SAME aligned
-  // pointer, so nothing downstream sees the padding.)  NOTE (Task 14): alignment
-  // was first SUSPECTED as the cause of the backlit-white panel and fixed here,
-  // but on HW it did NOT clear the display-FIFO underrun -- the real cause was a
-  // missing CTRLDESCL5.SAFETY_EN (see the layer-config write below).  The 64-byte
+  // boundaries, so the scanout base is rounded up to FB_ALIGN (file-scope,
+  // above) -- over-allocate a cache line and round up.  (PXP writes and FB_SUM
+  // use the SAME aligned pointer, so nothing downstream sees the padding.)
+  // NOTE (Task 14): alignment was first SUSPECTED as the cause of the
+  // backlit-white panel and fixed here, but on HW it did NOT clear the
+  // display-FIFO underrun -- the real cause was a missing
+  // CTRLDESCL5.SAFETY_EN (see the layer-config write below).  The 64-byte
   // alignment is kept anyway: it is correct AXI-burst practice regardless.
-  constexpr uint32_t FB_ALIGN = 64u;
   uint8_t *raw = (uint8_t *)extmem_malloc(PANEL_FB_BYTES + FB_ALIGN);
   if (!raw) return false;
   uint16_t *buf =
@@ -241,5 +249,29 @@ bool lcdifv2Begin(uint16_t **fb) {
          (LCDIFV2_VSYN_PARA    == vsyn_para) &&
          (LCDIFV2_CTRL         == CTRL_POLARITY);
 }
+
+// === v4 double-buffer primitives ============================================
+// See lcdifv2.h for the contract. lcdifv2Begin() stays v1 (single buffer,
+// untouched) -- these are additive.
+
+uint16_t *lcdifv2AllocAltFramebuffer() {
+  // Mirrors lcdifv2Begin()'s allocation exactly: extmem_malloc only 4-byte
+  // aligns, so over-allocate and round up to FB_ALIGN for the AXI burst fetch.
+  uint8_t *raw = (uint8_t *)extmem_malloc(PANEL_FB_BYTES + FB_ALIGN);
+  if (!raw) return nullptr;
+  uint16_t *fb = (uint16_t *)(((uintptr_t)raw + FB_ALIGN - 1) &
+                              ~(uintptr_t)(FB_ALIGN - 1));
+  memset(fb, 0, PANEL_FB_BYTES);
+  return fb;
+}
+
+void lcdifv2FlipTo(const uint16_t *fb) {
+  LCDIFV2_CTRLDESCL4(0) = (uint32_t)(uintptr_t)fb;
+  // One-shot trigger; hardware latches at the next vsync and self-clears.
+  LCDIFV2_CTRLDESCL5(0) |= LCDIFV2_CTRLDESCL5_SHADOW_LOAD_EN;
+}
+
+void lcdifv2VsyncArm()  { LCDIFV2_INT_STATUS_D0 = LCDIFV2_INT_VSYNC; }
+bool lcdifv2VsyncSeen() { return (LCDIFV2_INT_STATUS_D0 & LCDIFV2_INT_VSYNC) != 0; }
 
 #endif

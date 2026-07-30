@@ -64,6 +64,25 @@
 // exactly what was written.
 bool lcdifv2Begin(uint16_t **fb);
 
+// --- v4 double-buffer primitives --------------------------------------------
+// Allocate a second framebuffer with the same size, alignment and zero-fill as
+// the one lcdifv2Begin() allocated.  nullptr on allocation failure -- the
+// caller must fail LOUDLY, never fall back to single-buffer silently.
+uint16_t *lcdifv2AllocAltFramebuffer();
+
+// Program the shadowed CTRLDESCL4 ADDR and pulse SHADOW_LOAD_EN.  The flip
+// TAKES EFFECT AT THE NEXT VSYNC, not at the call: until then the panel keeps
+// scanning the previous buffer.  Pair with the vsync helpers below to know
+// when it landed.
+void lcdifv2FlipTo(const uint16_t *fb);
+
+// Vsync event over INT_STATUS_D0 (write-1-to-clear), POLLED from thread
+// context -- deliberately not the SHADOW_LOAD_EN self-clear, and deliberately
+// not an interrupt (v4 stages the ISR out; see the vsync-isr session brief).
+// arm() clears the latched bit; seen() reports whether a vsync arrived since.
+void lcdifv2VsyncArm();
+bool lcdifv2VsyncSeen();
+
 #else
 #error "lcdifv2 targets the i.MX RT1176 (__IMXRT1176__)"
 #endif
