@@ -77,6 +77,9 @@
 #include "panel_config.h"
 #if defined(__IMXRT1176__)
 
+/* The v7 depth probe's definition -- see lcdifv2.h. */
+extern "C" const uint32_t PANEL_BPP_PROBE(PANEL_BYTES_PER_PIXEL) = PANEL_BYTES_PER_PIXEL;
+
 namespace {
 // Panel geometry, the modeline and the framebuffer layout all come from
 // panel_config.h -- PANEL_WIDTH / PANEL_HEIGHT / PANEL_H{FP,SW,BP} /
@@ -192,7 +195,8 @@ bool lcdifv2Begin(uint16_t **fb) {
   const uint32_t descl4 = (uint32_t)buf;
   LCDIFV2_CTRLDESCL4(0) = descl4;
 
-  // RGB565 format + SAFETY_EN + enable the layer DMA (mirrors
+  // Scanout format (derived from the panel config below) + SAFETY_EN + enable
+  // the layer DMA (mirrors
   // SetLayerBufferConfig's BPP field + its mandatory SAFETY_EN, then
   // EnableLayer(), condensed into one write since CTRLDESCL5 starts at 0 and
   // v1 uses no blending). This is the *persistent* layer-0 config --
@@ -209,7 +213,12 @@ bool lcdifv2Begin(uint16_t **fb) {
   // shows no valid pixels = white). Setting SAFETY_EN is the fix -- it was NOT
   // a SEMC bandwidth / AXI-QoS / framebuffer-alignment problem (all three were
   // ruled out on HW first; see the memory note rt1176-rpi-display-hw-bringup).
-  const uint32_t descl5_cfg = LCDIFV2_CTRLDESCL5_BPP(LCDIFV2_CTRLDESCL5_BPP_RGB565) |
+  // v7: the scanout format DERIVES from the panel's bytes-per-pixel --
+  // panel_config.h is the single source of truth for format and geometry both.
+  constexpr uint32_t descl5_bpp = (PANEL_BYTES_PER_PIXEL == 2)
+      ? LCDIFV2_CTRLDESCL5_BPP_RGB565
+      : LCDIFV2_CTRLDESCL5_BPP_ARGB8888;
+  const uint32_t descl5_cfg = LCDIFV2_CTRLDESCL5_BPP(descl5_bpp) |
                               LCDIFV2_CTRLDESCL5_SAFETY_EN |
                               LCDIFV2_CTRLDESCL5_EN;
   LCDIFV2_CTRLDESCL5(0) = descl5_cfg;

@@ -237,6 +237,10 @@ void DisplayClass::drawTestPattern() {
 // this can fail is observable: the framebuffer keeps its old contents (which is
 // what the gate's FB_SUM checksums), PXP.lastError() names a PXP failure, and
 // frameOk() reports the scanout wait.
+//
+// The `uint16_t rgb565` argument is kept for Teensy API compatibility, so at
+// 32 bpp (PANEL_BYTES_PER_PIXEL == 4) fills are still 565-quantized: the color
+// is expanded through displayRgb565To888() either way.
 void DisplayClass::fillScreen(uint16_t rgb565) {
   _frame_ok = false;
   if (!_fb) return;   // begin() never got as far as allocating the framebuffer
@@ -251,18 +255,21 @@ void DisplayClass::fillScreen(uint16_t rgb565) {
   if (!PXP.begin()) return;
 
   // Output surface = the LIVE scanout buffer LCDIFv2 layer 0 reads, described
-  // with the same three numbers lcdifv2Begin() programmed into CTRLDESCL1/3
+  // with the same numbers lcdifv2Begin() programmed into CTRLDESCL1/3/5
   // (panel_config.h is the single home for all of them, so the fill and the
-  // scanout cannot disagree about the geometry). SDRAM is PXP-reachable --
+  // scanout cannot disagree about the geometry OR the format -- the surface
+  // format derives from the panel's bytes-per-pixel just like the scanout
+  // descriptor's BPP field does). SDRAM is PXP-reachable --
   // PXPSurface::reachable() lists 0x8000_0000..0x8400_0000, HW-verified by the
   // PXP gate's SDRAM case.
-  const PXPSurface fb(_fb, PANEL_WIDTH, PANEL_HEIGHT, PXP_RGB565,
+  constexpr auto fb_fmt = (PANEL_BYTES_PER_PIXEL == 2) ? PXP_RGB565 : PXP_XRGB8888;
+  const PXPSurface fb(_fb, PANEL_WIDTH, PANEL_HEIGHT, fb_fmt,
                       PANEL_PITCH_BYTES);
 
   // PXP.fill() takes a 24-bit RGB888 background which the output stage narrows
-  // back to the surface's RGB565 -- see displayRgb565To888() in Display.h for
-  // why that round trip is exact and why the expansion is shared, not copied.
-  // run() polls STAT[IRQ] under its own bounded timeout.
+  // (565) or expands (8888) to the surface's format -- see displayRgb565To888()
+  // in Display.h for why the 565 round trip is exact and why the expansion is
+  // shared, not copied. run() polls STAT[IRQ] under its own bounded timeout.
   if (PXP.fill(fb, displayRgb565To888(rgb565)) != PXP_OK) return;
 
   // The PXP writes SDRAM as an AXI bus master and this core runs with the CM7

@@ -66,13 +66,21 @@ static_assert(PANEL_HTOTAL == 762u,  "htotal must stay 720+12+6+24 = 762");
 static_assert(PANEL_VTOTAL == 1312u, "vtotal must stay 1280+16+2+14 = 1312");
 
 // === Framebuffer ============================================================
-constexpr uint32_t PANEL_BYTES_PER_PIXEL = 2u;   // RGB565 -- v1's only format
-constexpr uint32_t PANEL_PITCH_BYTES = PANEL_WIDTH * PANEL_BYTES_PER_PIXEL;    // 1440
-constexpr uint32_t PANEL_FB_BYTES    = PANEL_PITCH_BYTES * PANEL_HEIGHT;       // 1,843,200
+// v7: per-example depth selection.  The default stays RGB565; an XRGB8888
+// example defines PANEL_BYTES_PER_PIXEL=4 (paired with LV_COLOR_DEPTH=32 --
+// the LVGL binding statically asserts the pair).  Everything below DERIVES,
+// so the format and the geometry cannot disagree.
+#ifndef PANEL_BYTES_PER_PIXEL
+#define PANEL_BYTES_PER_PIXEL 2   // RGB565 -- the default format
+#endif
+static_assert(PANEL_BYTES_PER_PIXEL == 2 || PANEL_BYTES_PER_PIXEL == 4,
+              "LCDIFv2 is programmed as RGB565 (2 B/px) or ARGB8888 (4 B/px) only");
+constexpr uint32_t PANEL_PITCH_BYTES = PANEL_WIDTH * PANEL_BYTES_PER_PIXEL;  // 1440 / 2880
+constexpr uint32_t PANEL_FB_BYTES    = PANEL_PITCH_BYTES * PANEL_HEIGHT;     // 1.8 MB / 3.7 MB
 
-// The framebuffer lives in SDRAM (extmem_malloc); 1.8 MB will not fit in OCRAM.
-// 1440 is already a multiple of 32, so the SDK's FRAME_BUFFER_ALIGN of 32 costs
-// no padding -- which the flat FB_SUM walk in the gate depends on.
+// The framebuffer lives in SDRAM (extmem_malloc); it will not fit in OCRAM.
+// 1440 and 2880 are both multiples of 32, so the SDK's FRAME_BUFFER_ALIGN of 32
+// costs no padding -- which the flat FB_SUM walk in the gate depends on.
 static_assert(PANEL_PITCH_BYTES % 32u == 0u,
               "pitch must be 32-byte aligned so the scanout stride needs no padding");
 

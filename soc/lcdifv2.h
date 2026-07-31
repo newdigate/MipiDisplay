@@ -50,6 +50,17 @@
 #pragma once
 #include <Arduino.h>
 #if defined(__IMXRT1176__)
+#include "panel_config.h"   /* the selected panel's -- see the .cpp's include */
+
+/* v7 cross-TU depth probe.  The symbol NAME encodes the bytes-per-pixel these
+ * library objects were compiled with; the LVGL binding references the name for
+ * ITS value.  If a build ever feeds the two sides different depths (e.g. a
+ * compile definition that failed to propagate), the link fails by name --
+ * "undefined reference to panel_compiled_with_bpp_4" -- instead of shipping
+ * two libraries that disagree about PANEL_FB_BYTES. */
+#define PANEL_BPP_PROBE_(n) panel_compiled_with_bpp_##n
+#define PANEL_BPP_PROBE(n)  PANEL_BPP_PROBE_(n)
+extern "C" const uint32_t PANEL_BPP_PROBE(PANEL_BYTES_PER_PIXEL);
 
 // lcdifv2Begin() - allocate the PANEL_WIDTH x PANEL_HEIGHT RGB565 framebuffer
 // (PANEL_FB_BYTES, from the selected panel's panel_config.h) in SDRAM
