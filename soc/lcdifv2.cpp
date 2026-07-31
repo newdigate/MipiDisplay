@@ -19,11 +19,12 @@
  * condensed into direct register writes (no per-field helper functions), to
  * match this library's other drivers (display_clock.cpp, mipi_dsi.cpp).
  *
- * v1 scope (YAGNI): layer 0 only, RGB565, one framebuffer, no CSC/blend/CLUT/
- * multi-layer/interrupts. The other registers LCDIFV2_ResetRegister() would
+ * v1 scope (YAGNI): layer 0 only, one framebuffer, one format per build
+ * (derived from PANEL_BYTES_PER_PIXEL -- RGB565 or ARGB8888), no CSC/blend/
+ * CLUT/multi-layer/interrupts. The other registers LCDIFV2_ResetRegister() would
  * default (INT_ENABLE, CSC_COEF, CTRLDESCL2/6, layers 1-7) are left
  * untouched -- v1 never uses them, and the reset+out-of-reset CTRL bracket
- * plus fully specifying every register this single-layer RGB565 scanout
+ * plus fully specifying every register this single-layer scanout
  * DOES need is a complete, self-sufficient bring-up regardless of what
  * SW_RESET zeroes.
  *
@@ -114,7 +115,8 @@ constexpr uint32_t FB_ALIGN = 64u;
 bool lcdifv2Begin(uint16_t **fb) {
   *fb = nullptr;
 
-  // Framebuffer: single RGB565 buffer in SDRAM (extmem_malloc) -- reachable
+  // Framebuffer: single buffer in SDRAM (extmem_malloc), format derived from
+  // PANEL_BYTES_PER_PIXEL (RGB565 or ARGB8888) -- reachable
   // by both LCDIFv2 (scanout reads, here) and PXP (fill writes, Task 13);
   // must NOT land in OCRAM/DTCM. Not zeroed/painted here: Task 8 only proves
   // the LCDIFv2 registers are programmed correctly (register readback,

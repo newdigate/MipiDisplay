@@ -26,11 +26,11 @@
 //
 // This is the RGB565 <-> PXP seam and it is PUBLIC deliberately.  fillScreen()
 // uses it to build the 24-bit background colour PXP.fill() takes, and the PXP's
-// output stage narrows that back to the framebuffer's RGB565 by truncation
+// output stage narrows (565) or expands (8888) that to the framebuffer's format
 // (i.MX RT1170 RM rev.5 52.6.17 PS_BACKGROUND; CSC1 is in RGB bypass, so it is
-// a plain format narrow, not a matrix).  Truncation is the exact left inverse
-// of bit replication, so the round trip returns the caller's colour unchanged
-// for every one of the 65536 RGB565 values.
+// a plain format conversion, not a matrix).  In the 565 case, truncation is the
+// exact left inverse of bit replication, so the round trip returns the caller's
+// colour unchanged for every one of the 65536 RGB565 values.
 //
 // A verifying caller (the rpi_panel_test gate) has to model that same round
 // trip to know what bytes should land in the framebuffer, and it must use the

@@ -5,10 +5,11 @@
  * Copyright (c) 2026 Nicholas Newdigate
  * SPDX-License-Identifier: MIT
  *
- * lcdifv2Begin() allocates the v1 framebuffer (single RGB565 buffer, SDRAM)
+ * lcdifv2Begin() allocates the v1 framebuffer (single buffer, SDRAM; format
+ * derives from PANEL_BYTES_PER_PIXEL -- RGB565 at 2 B/px, ARGB8888 at 4)
  * and brings up the LCDIFv2 display controller: panel active resolution,
  * H/V sync timing, and the layer-0 scanout descriptor (buffer address,
- * pitch, RGB565 format, enable, shadow-load), then turns the display on.
+ * pitch, derived format, enable, shadow-load), then turns the display on.
  * LCDIFv2 feeds the MIPI-DSI host's DPI video-mode input (Task 10); it knows
  * nothing about DSI itself.
  *
@@ -62,10 +63,11 @@
 #define PANEL_BPP_PROBE(n)  PANEL_BPP_PROBE_(n)
 extern "C" const uint32_t PANEL_BPP_PROBE(PANEL_BYTES_PER_PIXEL);
 
-// lcdifv2Begin() - allocate the PANEL_WIDTH x PANEL_HEIGHT RGB565 framebuffer
-// (PANEL_FB_BYTES, from the selected panel's panel_config.h) in SDRAM
+// lcdifv2Begin() - allocate the PANEL_WIDTH x PANEL_HEIGHT framebuffer
+// (PANEL_FB_BYTES, from the selected panel's panel_config.h; the format
+// derives from PANEL_BYTES_PER_PIXEL -- RGB565 or ARGB8888) in SDRAM
 // (extmem_malloc) and bring up LCDIFv2: SW_RESET, DISP_SIZE, H/V sync
-// timing, the layer-0 descriptor (buffer addr / pitch / RGB565 format /
+// timing, the layer-0 descriptor (buffer addr / pitch / derived format /
 // enable / shadow-load), then DISP_ON. *fb is set to the allocated buffer
 // whenever allocation succeeds -- even if the register verify below then
 // fails (this codebase's convention: leave state as the last successful

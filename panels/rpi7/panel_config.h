@@ -161,7 +161,15 @@ constexpr uint32_t PANEL_VTOTAL = PANEL_HEIGHT + PANEL_VFP + PANEL_VSW + PANEL_V
 // paint a sheared picture with nothing to catch it -- the QEMU PXP and LCDIFv2
 // models each just believe the pitch they are given -- so it lives here, in the
 // one home both sides already read the geometry from.
-constexpr uint32_t PANEL_BYTES_PER_PIXEL = 2u;   // RGB565 -- v1's only format
+// v7: a #define (not constexpr) so the cross-TU depth probe in lcdifv2.h can
+// token-paste the VALUE into its symbol name (panel_compiled_with_bpp_2), the
+// same shape as the rk055 config -- but per-example depth selection is NOT
+// offered here: 32 bpp is unvalidated on this panel, and the assert forbids it.
+#ifndef PANEL_BYTES_PER_PIXEL
+#define PANEL_BYTES_PER_PIXEL 2   // RGB565 -- this panel's only format
+#endif
+static_assert(PANEL_BYTES_PER_PIXEL == 2,
+              "rpi7 supports RGB565 only -- 32 bpp is not validated on this panel");
 constexpr uint32_t PANEL_PITCH_BYTES = PANEL_WIDTH * PANEL_BYTES_PER_PIXEL;    // 1600
 constexpr uint32_t PANEL_FB_BYTES    = PANEL_PITCH_BYTES * PANEL_HEIGHT;       // 768,000
 

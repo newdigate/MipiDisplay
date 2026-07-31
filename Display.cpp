@@ -207,6 +207,11 @@ constexpr uint16_t kBars[8] = {
 void DisplayClass::drawTestPattern() {
   _frame_ok = false;
   if (!_fb) return;
+  // CONSTRAINT: this routine writes RGB565 patterns through a uint16_t row
+  // pointer (kBars values and the 0xFFFF sweep pixel are 565 encodings), so at
+  // 4 B/px it would shear every line and mis-color every bar.  Bail out and
+  // leave _frame_ok false -- loud in the gates -- rather than paint garbage.
+  if (PANEL_BYTES_PER_PIXEL != 2) return;
 
   const uint32_t barWidth = PANEL_WIDTH / 8u;
   for (uint32_t y = 0; y < PANEL_HEIGHT; y++) {
